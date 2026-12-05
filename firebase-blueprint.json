@@ -1,0 +1,27 @@
+{
+  "entities": {
+    "SiteViewsCounter": {
+      "title": "Site Views Counter",
+      "description": "Aggregated public visitor view count for the portfolio website.",
+      "type": "object",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "description": "Total recorded visits across sessions."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest recorded visit."
+        }
+      },
+      "required": ["count", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/site_stats/{statsId}": {
+      "schema": { "$ref": "#/entities/SiteViewsCounter" },
+      "description": "Public aggregate counter document ('views') tracking total visits."
+    }
+  }
+}

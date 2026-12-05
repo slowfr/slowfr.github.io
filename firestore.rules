@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidViewsCounter(data) {
+      return data.keys().hasAll(['count', 'updatedAt'])
+        && data.keys().hasOnly(['count', 'updatedAt'])
+        && data.count is int
+        && data.count >= 1
+        && data.count <= 1000000000
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    match /site_stats/{statsId} {
+      allow get: if isValidId(statsId) && statsId == 'views';
+      allow list: if false;
+      allow create: if isValidId(statsId)
+        && statsId == 'views'
+        && isValidViewsCounter(incoming())
+        && incoming().count == 1;
+      allow update: if isValidId(statsId)
+        && statsId == 'views'
+        && isValidViewsCounter(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
+        && incoming().count == existing().count + 1;
+      allow delete: if false;
+    }
+  }
+}

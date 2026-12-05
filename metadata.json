@@ -1,0 +1,6 @@
+{
+  "name": "vix2powered - slowframes",
+  "description": "coding, gaming, music, photography",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

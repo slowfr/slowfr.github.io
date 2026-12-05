@@ -1,0 +1,806 @@
+# gradient forms — build prompt
+<!--⁠‌‌​​​​‌​‌‌​​​​​‌‌‌‌​​​​‌‌‌​​‌​​‌​‌‌‌​‌‌‌‌‌‌‌​‌​‌⁠ uberdesigner prompt format v1 · gradient-forms · v1.0.0 -->
+
+## Goal
+You're building one full-screen UI motion piece: **five grainy gradient masses on a dark field**. Each form is one
+soft, sculpted silhouette (a lit mass with a blurred edge and a pale rim, against a near-black field) covered in
+animated film grain. It breathes slowly while it holds, then morphs into the next form while the whole palette
+crossfades, and a small label with the form's name and its three colours rises in and lifts away with each form.
+It plays by itself and loops for ever:
+
+1. **0 – 0.9 s:** the field fades in from black on the first form, 01 **Dusk Signal** (a bright pink → violet mass
+   filling the right half, its edge a soft S-curve).
+2. **0.54 – 1.04 s:** its label fades in out of a 6 px blur while rising 14 px into place (bottom right).
+3. **1.7 – 2.7 s:** the silhouette and palette morph into 02 **Ember Plume** (an amber → crimson peak rising from the
+   bottom); the label fades, blurs and lifts 10 px away in the first 0.35 s of the morph.
+4. Every form then holds 1.7 s (its label fading in 0.15 – 0.65 s after the morph lands) and morphs 1 s into the next:
+   03 **Tidewater** (an aqua wave across the top with a pale rim, deepening to blue only at its right end), 04 **Acid Fold** (lime → green diagonal fold from the
+   bottom left), 05 **Cobalt Crest** (periwinkle → indigo crest on the left), then back to Dusk Signal. 2.7 s per
+   form, 13.5 s for all five. The breathing (a slow noise warp of the silhouette and the gradient) and the grain run
+   on their own clock that never wraps, so no two loops are quite the same.
+
+The original is a self-playing 1080 × 1080 motion concept (one HTML file). Everything except the labels is **one
+WebGL fragment shader** (given below in full: copy it exactly); the labels are HTML text. This build matches the
+original frame for frame inside the 1080 square. It fixes two things the original got wrong on windows smaller than
+1080 px (it sat off-centre and was cut off there) and lets the field run on past the square to the window's edges,
+so a non-square window shows no hard square edges. It adds a font-loading gate (capped at 3 s), reduced motion, a no-WebGL fallback
+and WebGL context-loss recovery. Keep the names, colours and copy as given; the user swaps in their own afterwards.
+There are no images; the only external files are the two Google Fonts.
+
+## Stack and setup
+- Vite + React 19 + TypeScript (strict). Plain CSS: one global tokens file plus CSS Modules per component. No CSS
+  framework, no animation library, no WebGL library: raw WebGL 1 for the shader, and one shared
+  `requestAnimationFrame` loop drives everything from pure functions of time. Written against create-vite 9.3
+  (Vite 8.3.5, React 19.3.1, TypeScript 7.0.2); later minor versions are fine.
+- Create the project (create-vite 9 is interactive unless you pass `--no-interactive`):
+  ```bash
+  npm create vite@latest gradient-forms -- --template react-ts --no-interactive
+  cd gradient-forms
+  npm install
+  ```
+  Delete the scaffold's demo files (`src/App.css`, `src/index.css`, `src/assets/` and the whole `public/` folder),
+  then write the files below; leave the scaffold's `README.md`, `.oxlintrc.json`, `tsconfig.node.json` and `lint`
+  script as they are. Every component and `App` is a **named** export (`export function App`), so `main.tsx` imports
+  `{ App }`. `npm run dev` shows it and `npm run build` must pass. Add `"strict": true` to the `compilerOptions`
+  of the scaffold's `tsconfig.app.json` (TypeScript 7 is strict by default; say it anyway). The scaffold lints with
+  oxlint (`npm run lint`): the files below pass it as they are.
+- Folder layout:
+  ```
+  index.html                          title, description, empty favicon, Google Fonts link
+  src/main.tsx                        renders <App /> in <StrictMode>, imports tokens.css then global.css
+  src/App.tsx                         waits for the two font faces (M5) (given in full)
+  src/content/forms.ts                the five forms: name, colours, label position (given in full)
+  src/lib/timeline.ts                 every motion number, as pure functions of time (given in full)
+  src/lib/clock.ts                    the one shared animation-frame loop (given in full)
+  src/lib/stage.ts                    how the stage fits the window and how far the field runs past it (given in full)
+  src/lib/field.ts                    the WebGL shader and its setup (given in full)
+  src/styles/tokens.css               all design values outside the shader (given in full)
+  src/styles/global.css               reset (given in full)
+  src/components/GradientForms.tsx    the scene, back to front
+  src/components/Stage.tsx            the scaled, centred stage (+ Stage.module.css)
+  src/components/FormField.tsx        the WebGL canvas (given in full) (+ FormField.module.css)
+  src/components/FormLabel.tsx        one form's label (+ FormLabel.module.css)
+  ```
+
+## Design tokens
+- **Page:** `#000000` around the stage, the stage itself `#050608`; both only show when WebGL is unavailable (the
+  canvas covers the whole window otherwise). Text `#FFFFFF`.
+- **Fonts** (Google Fonts, SIL OFL): **Geist** weight 200 for the form names, **Geist Mono** weight 400 for the small
+  lines. One link in `index.html`:
+  `https://fonts.googleapis.com/css2?family=Geist:wght@200&family=Geist+Mono:wght@400&display=swap` (with the two
+  `preconnect` links to `fonts.googleapis.com` and `fonts.gstatic.com` `crossorigin`).
+- **Type** (stage px; the stage scales as a whole):
+  - "GRADIENT · 01": Geist Mono 400, 11 px, letter-spacing 0.2em, uppercase, opacity 0.75, line-height normal.
+  - Name ("Dusk Signal"): Geist 200, 58 px, letter-spacing −0.035em, line-height 1, 12 px below the line above.
+  - Hex row: Geist Mono 400, 11 px, letter-spacing 0.08em, opacity 0.85, 16 px below the name; three codes 16 px
+    apart, each a 9 × 9 px swatch (radius 2 px, a 1 px ring `rgb(255 255 255 / 0.4)` drawn as a box-shadow) 7 px
+    before the code, vertically centred on it.
+- **Palettes** (the shader mixes these; the label lists warm, cool, edge):
+
+  | # | Name | edge (rim) | warm | cool | label left, top |
+  |---|---|---|---|---|---|
+  | 01 | Dusk Signal | `#FFD6E6` | `#FF4F7A` | `#3A1BD0` | 620, 820 |
+  | 02 | Ember Plume | `#FFE9B8` | `#FF8A1F` | `#B8102C` | 330, 830 |
+  | 03 | Tidewater | `#D6FFF3` | `#26DDBC` | `#0A36B5` | 70, 96 |
+  | 04 | Acid Fold | `#F2FFC2` | `#B9EE18` | `#0B7A50` | 64, 820 |
+  | 05 | Cobalt Crest | `#E3E8FF` | `#6C88FF` | `#170E5C` | 64, 440 |
+
+Set these up first, as below, and use only them.
+
+### `src/styles/tokens.css` (copy this exactly)
+```css
+/* Every design value outside the shader. Sizes are stage px: the 1080 × 1080 stage is scaled as a whole to fit the
+   window, so 1px here is one pixel of the original 1080² design. The forms, their gradients, the dark field and the
+   grain are drawn by the shader (src/lib/field.ts); the palettes are in src/content/forms.ts. */
+:root {
+  --stage: 1080px;
+
+  /* page */
+  --page: #000000; /* around the stage; only seen without WebGL */
+  --field: #050608; /* the stage under the canvas; only seen without WebGL */
+  --text: #ffffff;
+
+  /* type */
+  --font-sans: "Geist", system-ui, sans-serif;
+  --font-mono: "Geist Mono", monospace;
+
+  /* label: "GRADIENT · 01" */
+  --index-size: 11px;
+  --index-tracking: 0.2em;
+  --index-opacity: 0.75;
+
+  /* label: the form's name */
+  --name-size: 58px;
+  --name-weight: 200;
+  --name-tracking: -0.035em;
+  --name-leading: 1;
+  --name-gap: 12px; /* above the name */
+
+  /* label: the three hex codes, warm · cool · edge */
+  --hex-size: 11px;
+  --hex-tracking: 0.08em;
+  --hex-opacity: 0.85;
+  --hex-gap: 16px; /* above the row */
+  --hex-spacing: 16px; /* between the codes */
+  --chip-size: 9px;
+  --chip-radius: 2px;
+  --chip-ring: rgb(255 255 255 / 0.4);
+  --chip-gap: 7px; /* chip to code */
+}
+```
+
+### `src/styles/global.css` (copy this exactly)
+```css
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--page);
+}
+
+body {
+  font-family: var(--font-sans);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+```
+
+### `src/content/forms.ts` (copy this exactly)
+```ts
+// The five forms, in play order. Each palette is three colours: edge (the pale rim along the silhouette), warm and
+// cool (the body's gradient, warm at the top left, cool at the bottom right). The silhouette of form i is case i of
+// F() in the shader (src/lib/field.ts). label is where its name sits on the 1080 stage: left and top, stage px.
+
+export interface Form {
+  name: string;
+  edge: string;
+  warm: string;
+  cool: string;
+  label: { left: number; top: number };
+}
+
+export const FORMS: readonly Form[] = [
+  { name: "Dusk Signal", edge: "#FFD6E6", warm: "#FF4F7A", cool: "#3A1BD0", label: { left: 620, top: 820 } },
+  { name: "Ember Plume", edge: "#FFE9B8", warm: "#FF8A1F", cool: "#B8102C", label: { left: 330, top: 830 } },
+  { name: "Tidewater", edge: "#D6FFF3", warm: "#26DDBC", cool: "#0A36B5", label: { left: 70, top: 96 } },
+  { name: "Acid Fold", edge: "#F2FFC2", warm: "#B9EE18", cool: "#0B7A50", label: { left: 64, top: 820 } },
+  { name: "Cobalt Crest", edge: "#E3E8FF", warm: "#6C88FF", cool: "#170E5C", label: { left: 64, top: 440 } },
+];
+
+/** "#FF4F7A" → [1, 0.31, 0.478]: a colour as the shader's vec3. */
+export const rgb = (hex: string): [number, number, number] => [
+  parseInt(hex.slice(1, 3), 16) / 255,
+  parseInt(hex.slice(3, 5), 16) / 255,
+  parseInt(hex.slice(5, 7), 16) / 255,
+];
+```
+
+## Assets
+| Asset | URL | Used in |
+|---|---|---|
+| Geist 200, Geist Mono 400 | `https://fonts.googleapis.com/css2?family=Geist:wght@200&family=Geist+Mono:wght@400&display=swap` | `index.html` |
+
+No images, video or 3D files: the forms are drawn by the shader.
+
+## Layout — section by section
+
+### 1. Page and stage (`Stage.tsx`, `src/lib/stage.ts`)
+- The design is a **1080 × 1080 stage**, scaled as a whole by `scale = min(innerWidth, innerHeight) / 1080` and
+  centred in the window, so the whole square always shows (1440 × 900: a 900 px square at x 270; 390 × 844: a
+  390 px square at y 227; 1080 × 1080: scale 1 at 0, 0).
+- `Stage.tsx`: a `<main>` (`.viewport`: fixed, inset 0, overflow hidden, background `--page`) holding one `<div>`
+  (`.stage`) with the inline style `transform: translate(-50%, -50%) scale(${scale})` and an empty `data-stage=""` attribute (a hook for tests).
+  The stage does **not** clip: the canvas inside runs past it (section 2).
+- **The field runs past the square:** on a non-square window the canvas grows by a whole number of stage px on each
+  side (`bleedX` left and right, `bleedY` above and below) until it reaches the window's edges. Whole pixels matter:
+  the canvas has one drawing-buffer pixel per stage pixel, so inside the square every pixel lands exactly where the
+  original's 1080² canvas put it (same grain, same everything), and the shader is told the offset. Capped at 4096 px
+  a side (only absurd window shapes reach it; beyond it the page colour shows).
+
+#### `src/lib/stage.ts` (copy this exactly)
+```ts
+import { useEffect, useState } from "react";
+
+// How the 1080 stage fits the window: scaled as a whole until it fits (the whole square always shows, centred). On a
+// non-square window the field runs on past the square to the window's edges: the canvas grows by a whole number of
+// stage px on each side (bleedX, bleedY), so inside the square every canvas pixel is exactly the original's pixel.
+
+export const STAGE = 1080;
+const MAX_BUFFER = 4096; // the canvas never grows past this many px a side (beyond it the page colour shows)
+
+export interface StageFit {
+  scale: number; // screen px per stage px
+  bleedX: number; // stage px the field runs past the square, left and right
+  bleedY: number; // and above and below
+}
+
+const bleed = (window: number, scale: number) =>
+  Math.min((MAX_BUFFER - STAGE) / 2, Math.max(0, Math.ceil((window / scale - STAGE) / 2 - 1e-6)));
+
+export const stageFit = (): StageFit => {
+  const scale = Math.min(innerWidth / STAGE, innerHeight / STAGE);
+  return { scale, bleedX: bleed(innerWidth, scale), bleedY: bleed(innerHeight, scale) };
+};
+
+/** The current fit; updates on resize. */
+export function useStageFit() {
+  const [fit, setFit] = useState(stageFit);
+  useEffect(() => {
+    const onResize = () =>
+      setFit((old) => {
+        const next = stageFit();
+        return next.scale === old.scale && next.bleedX === old.bleedX && next.bleedY === old.bleedY ? old : next;
+      });
+    addEventListener("resize", onResize);
+    return () => removeEventListener("resize", onResize);
+  }, []);
+  return fit;
+}
+```
+
+#### `src/components/Stage.module.css` (copy this exactly)
+```css
+.viewport {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--page);
+}
+
+.stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--stage);
+  height: var(--stage);
+  background: var(--field);
+  transform-origin: center;
+}
+```
+
+### 2. The field (`FormField.tsx`, `src/lib/field.ts`)
+One `<canvas>` with a WebGL 1 context (`alpha: false, antialias: false, depth: false, stencil: false`), drawing one
+full-screen quad with the fragment shader below. Its drawing buffer is `(1080 + 2·bleedX) × (1080 + 2·bleedY)` and
+its CSS box is the same size in stage px at `left: −bleedX, top: −bleedY` inside the stage; the browser scales it
+with the stage (no device-pixel-ratio upscaling: the grain is one stage pixel, as in the original).
+
+What the shader does, per pixel (`p` runs −1 → 1 across the square, y up):
+- **Breathing:** `p` is warped by two value-noise lookups that drift with time (`t·0.12`, `t·0.1`), ±0.14, giving
+  `q`. Every shape and the gradient are read at `q`, so edges sway slowly.
+- **Silhouette:** `F(i, q)` is one implicit curve per form (inside where it's positive). The current form `f0` and
+  the next `f1` are mixed by `mx`, the morph progress, so one shape melts into the next.
+- **Colour:** the body is a gradient from cool (bottom right) to warm (top left), wobbled by noise; near the
+  silhouette's edge it lightens 82% toward the edge (rim) colour; the alpha of the mass is a wide smoothstep, so the
+  edge is a soft blur into the dark field `(0.016, 0.018, 0.026) + cool · 0.035`. All three colours are mixed between
+  the two palettes by `mx`.
+- **Grain:** a per-pixel hash of the pixel position plus `fract(t·7.13)·(91, 37)`, so it changes every frame;
+  ±0.0375 on the darks, up to ±0.065 in the mid-tones.
+- **Fade:** everything is multiplied by `fade` (the intro fade from black).
+
+`fc = gl_FragCoord.xy − off` is the only change from the original's shader (it used `gl_FragCoord.xy`): `off` =
+(bleedX, bleedY), so `fc` is the pixel's position in the 1080 square whatever the canvas size. `res` stays 1080 × 1080.
+
+#### `src/lib/field.ts` (copy this exactly)
+```ts
+import { FORMS, rgb } from "../content/forms";
+import type { Frame } from "./timeline";
+import { STAGE } from "./stage";
+
+// The forms, their gradients, the dark field and the film grain: one full-screen WebGL fragment shader. fc is the
+// fragment's position in the 1080 stage's own pixels (origin bottom left, like gl_FragCoord in a 1080² canvas), so
+// the canvas can run past the square by whole pixels and the square stays pixel for pixel the same.
+
+const VERTEX = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
+
+const FRAGMENT = `precision highp float;
+uniform vec2 res;uniform vec2 off;uniform float t;uniform float f0;uniform float f1;uniform float mx;uniform float fade;
+uniform vec3 e0;uniform vec3 a0;uniform vec3 b0;uniform vec3 e1;uniform vec3 a1;uniform vec3 b1;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float F(float i,vec2 q){
+  if(i<.5) return q.x-(.04+.32*sin(q.y*1.8+.5));
+  if(i<1.5) return (-.6+1.1*exp(-(q.x+.12)*(q.x+.12)*2.2)) - q.y*.9;
+  if(i<2.5) return q.y-(.04+.28*sin(q.x*2.3+1.1));
+  if(i<3.5) return -(q.x+q.y)*.72+.12+.24*sin((q.x-q.y)*2.1);
+  return -q.x-.12+.5*exp(-(q.y-.08)*(q.y-.08)*2.6);
+}
+void main(){
+  vec2 fc=gl_FragCoord.xy-off;
+  vec2 uv=fc/res; vec2 p=uv*2.-1.;
+  vec2 w=vec2(vn(p*.9+vec2(0.,t*.12)),vn(p*.9+vec2(5.2,1.3)-t*.1))-.5;
+  vec2 q=p+w*.28;
+  float f=mix(F(f0,q),F(f1,q),mx);
+  vec3 e=mix(e0,e1,mx),a=mix(a0,a1,mx),b=mix(b0,b1,mx);
+  float g=clamp(.5+.8*(q.y*.75-q.x*.35)+(vn(q*1.1+t*.05)-.5)*.4,0.,1.);
+  vec3 body=mix(b,a,smoothstep(0.,1.,g));
+  vec3 inside=mix(mix(body,e,.82),body,smoothstep(-.04,.7,f));
+  float al=smoothstep(-.26,.16,f);
+  vec3 dark=vec3(.016,.018,.026)+b*.035;
+  vec3 col=mix(dark,inside,al);
+  float gn=h(fc+fract(t*7.13)*vec2(91.,37.))-.5;
+  float lum=dot(col,vec3(.3,.59,.11));
+  col+=gn*(.075+.22*lum*(1.-lum));
+  col*=fade;
+  gl_FragColor=vec4(col,1.);
+}`;
+
+const UNIFORMS = ["res", "off", "t", "f0", "f1", "mx", "fade", "e0", "a0", "b0", "e1", "a1", "b1"] as const;
+type UniformName = (typeof UNIFORMS)[number];
+
+// the palettes as vec3s, parsed once
+const COLORS = FORMS.map((form) => ({ edge: rgb(form.edge), warm: rgb(form.warm), cool: rgb(form.cool) }));
+
+export interface Field {
+  /** Draws one frame. bleedX/bleedY: how many stage px the canvas runs past the square on each side. */
+  draw(frame: Frame, bleedX: number, bleedY: number): void;
+  dispose(): void;
+}
+
+const compile = (gl: WebGLRenderingContext, type: number, source: string) => {
+  const shader = gl.createShader(type);
+  if (!shader) throw new Error("createShader failed");
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? "compile failed");
+  return shader;
+};
+
+/** Sets up the shader on the canvas; null when WebGL isn't available. The canvas's width/height is the buffer size. */
+export function createField(canvas: HTMLCanvasElement): Field | null {
+  const attributes: WebGLContextAttributes = { alpha: false, antialias: false, depth: false, stencil: false };
+  const gl = canvas.getContext("webgl", attributes);
+  if (!gl) return null;
+
+  const vs = compile(gl, gl.VERTEX_SHADER, VERTEX);
+  const fs = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) ?? "link failed");
+  gl.useProgram(program);
+
+  // two triangles that cover the whole canvas
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(program, "p");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const u = Object.fromEntries(UNIFORMS.map((n) => [n, gl.getUniformLocation(program, n)])) as Record<
+    UniformName,
+    WebGLUniformLocation | null
+  >;
+  gl.uniform2f(u.res, STAGE, STAGE);
+
+  return {
+    draw({ t, i0, i1, mx, fade }, bleedX, bleedY) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(u.off, bleedX, bleedY);
+      gl.uniform1f(u.t, t);
+      gl.uniform1f(u.f0, i0);
+      gl.uniform1f(u.f1, i1);
+      gl.uniform1f(u.mx, mx);
+      gl.uniform1f(u.fade, fade);
+      const from = COLORS[i0];
+      const to = COLORS[i1];
+      gl.uniform3fv(u.e0, from.edge);
+      gl.uniform3fv(u.a0, from.warm);
+      gl.uniform3fv(u.b0, from.cool);
+      gl.uniform3fv(u.e1, to.edge);
+      gl.uniform3fv(u.a1, to.warm);
+      gl.uniform3fv(u.b1, to.cool);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    },
+    dispose() {
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+    },
+  };
+}
+```
+
+#### `src/components/FormField.tsx` (copy this exactly)
+```tsx
+import { useCallback, useLayoutEffect, useRef } from "react";
+import { useClock } from "../lib/clock";
+import { createField, type Field } from "../lib/field";
+import { STAGE } from "../lib/stage";
+import { frameAt } from "../lib/timeline";
+import styles from "./FormField.module.css";
+
+// The WebGL canvas: the forms, their gradients, the dark field and the grain. One canvas pixel per stage pixel, like
+// the original's 1080² canvas, plus bleedX / bleedY whole pixels on each side so the field fills a non-square window.
+// Until the clock starts it shows the first frame, which is black (the intro fades in from black).
+export function FormField({ ready, bleedX, bleedY }: { ready: boolean; bleedX: number; bleedY: number }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fieldRef = useRef<Field | null>(null);
+  const lastEl = useRef(0);
+  const bleed = useRef({ x: bleedX, y: bleedY });
+
+  const draw = useCallback((el: number) => {
+    lastEl.current = el;
+    fieldRef.current?.draw(frameAt(el), bleed.current.x, bleed.current.y);
+  }, []);
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const start = () => {
+      try {
+        fieldRef.current = createField(canvas);
+      } catch (error) {
+        console.error(error);
+        fieldRef.current = null;
+      }
+      draw(lastEl.current);
+    };
+    const onLost = (event: Event) => {
+      event.preventDefault(); // allows the browser to restore the context
+      fieldRef.current = null;
+    };
+    start();
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", start);
+    return () => {
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", start);
+      fieldRef.current?.dispose();
+      fieldRef.current = null;
+    };
+  }, [draw]);
+
+  // a new buffer size clears the canvas: draw the current moment again
+  useLayoutEffect(() => {
+    bleed.current = { x: bleedX, y: bleedY };
+    draw(lastEl.current);
+  }, [bleedX, bleedY, draw]);
+
+  useClock(draw, ready);
+
+  const width = STAGE + 2 * bleedX;
+  const height = STAGE + 2 * bleedY;
+  return (
+    <canvas
+      ref={canvasRef}
+      className={styles.canvas}
+      width={width}
+      height={height}
+      style={{ left: -bleedX, top: -bleedY, width, height }}
+      aria-hidden="true"
+    />
+  );
+}
+```
+
+#### `src/components/FormField.module.css` (copy this exactly)
+```css
+/* left, top, width and height are set inline: the square plus the bleed on each side, in stage px */
+.canvas {
+  position: absolute;
+  display: block;
+}
+```
+
+### 3. Labels (`FormLabel.tsx`)
+Five labels, one per form, all in the stage at once. Each is a `<div>` (`.label`, absolutely positioned at the form's `label.left`, `label.top`
+in stage px, set inline); only the current form's label is ever visible. Each label is, top to bottom:
+1. a `<div>` (`.index`) with the text `` `Gradient · 0${index + 1}` `` (one string; the `·` is U+00B7, the CSS
+   uppercases it to "GRADIENT · 01");
+2. a `<p>` (`.name`) with the form's name;
+3. a `<div>` (`.codes`) with three `<span>`s (`.code`, keyed by their index 0–2) for **warm, cool, edge** in that order, each holding an empty
+   `<span>` swatch (`.chip`, inline `background` = the colour) followed by the hex text exactly as written in
+   `forms.ts` (uppercase, with the `#`).
+
+The label has no width of its own: it shrinks to its content. It starts at opacity 0 (CSS) and the clock writes its
+inline `opacity`, `transform` and `filter` every frame (M3), via a ref.
+
+#### `src/components/FormLabel.module.css` (copy this exactly)
+```css
+/* left and top are set inline from the form's label position */
+.label {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+
+.index {
+  font-family: var(--font-mono);
+  font-size: var(--index-size);
+  letter-spacing: var(--index-tracking);
+  text-transform: uppercase;
+  opacity: var(--index-opacity);
+}
+
+.name {
+  display: block;
+  font-weight: var(--name-weight);
+  font-size: var(--name-size);
+  letter-spacing: var(--name-tracking);
+  line-height: var(--name-leading);
+  margin-top: var(--name-gap);
+}
+
+.codes {
+  display: flex;
+  gap: var(--hex-spacing);
+  margin-top: var(--hex-gap);
+  font-family: var(--font-mono);
+  font-size: var(--hex-size);
+  letter-spacing: var(--hex-tracking);
+  opacity: var(--hex-opacity);
+}
+
+.code {
+  display: flex;
+  align-items: center;
+  gap: var(--chip-gap);
+}
+
+.chip {
+  width: var(--chip-size);
+  height: var(--chip-size);
+  border-radius: var(--chip-radius);
+  box-shadow: 0 0 0 1px var(--chip-ring);
+}
+```
+
+### 4. Scene and app (`GradientForms.tsx`, `App.tsx`, `main.tsx`, `index.html`)
+- `GradientForms({ ready })`: reads `useStageFit()` and renders `<Stage scale={scale}>` holding, back to front,
+  `<FormField ready={ready} bleedX={bleedX} bleedY={bleedY} />` and then one `<FormLabel form={form} index={index}
+  ready={ready} />` per entry of `FORMS` (key: the name).
+- `App` (given in full below): `ready` state, false at first; on mount it loads the two faces the labels use and
+  sets `ready` once both are in, or after 3 s if the font files hang; renders `<GradientForms ready={ready} />`.
+- `main.tsx`: imports `./styles/tokens.css` then `./styles/global.css`, renders `<App />` in `<StrictMode>` into
+  `#root`.
+- `index.html`: `lang="en"`, the scaffold's charset and viewport metas, title "Gradient Forms — five grainy gradient
+  masses", a meta description, `<link rel="icon" href="data:,">` (no favicon request), the two preconnects and the
+  Google Fonts link from Design tokens.
+
+#### `src/App.tsx` (copy this exactly)
+```tsx
+import { useEffect, useState } from "react";
+import { GradientForms } from "./components/GradientForms";
+
+// the faces the labels use; the clock starts once they've loaded, so the first label never swaps font mid-fade
+const FONTS = ['200 1em "Geist"', '400 1em "Geist Mono"'];
+const FONT_WAIT = 3000; // ms: if the font request hangs, start anyway (the labels swap font when it arrives)
+
+export function App() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fonts = Promise.all(
+      FONTS.map((font) =>
+        document.fonts.load(font).catch((error: unknown) => console.warn("font failed to load", font, error)),
+      ),
+    );
+    const timeout = new Promise((resolve) => setTimeout(resolve, FONT_WAIT));
+    Promise.race([fonts, timeout]).then(() => {
+      if (!cancelled) setReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return <GradientForms ready={ready} />;
+}
+```
+
+## Motion
+All motion is time-based, in milliseconds `el` since the loop's first frame. There are no CSS transitions and no
+user input: it plays by itself.
+
+### `src/lib/timeline.ts` (copy this exactly)
+```ts
+import { FORMS } from "../content/forms";
+
+// Every motion number, as pure functions of el: milliseconds since the loop started (times SPEED). Each form holds for
+// HOLD, then morphs into the next over MORPH; the five play in order and loop for ever. The shader's own clock (the
+// breathing warp and the grain) is el / 1000 and never wraps.
+
+export const SPEED = 1; // 2 plays everything twice as fast
+export const HOLD = 1700; // ms a form holds before it starts to morph
+export const MORPH = 1000; // ms of morph into the next form
+export const INTRO = 900; // ms the field fades in from black on the first form
+export const CYCLE = HOLD + MORPH; // 2.7 s per form, 13.5 s for all five
+
+// the label: fades and blurs in while it rises 14 px, holds, then fades and blurs out while it lifts 10 px
+const LABEL_IN_DELAY = 150; // ms after its form starts holding
+const LABEL_IN_DELAY_FIRST = INTRO * 0.6; // the first label waits for the fade-in
+const LABEL_IN = 500;
+const LABEL_OUT = 350; // starts when the morph starts
+const LABEL_RISE = 14; // px below its place when it starts to fade in
+const LABEL_LIFT = 10; // px above its place when it has faded out
+const LABEL_BLUR = 6; // px of blur when invisible
+
+/** Reduced motion: the one still frame that's drawn (the first form, its label fully in). */
+export const REDUCED_MOTION_EL = 1400;
+
+/** Cubic ease-in-out. */
+export const io = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+export interface Frame {
+  k: number; // how many forms have played
+  r: number; // ms into the current form
+  i0: number; // the current form
+  i1: number; // the form it morphs into
+  mx: number; // morph progress, eased: 0 holding → 1 arrived
+  fade: number; // the intro fade from black, eased: 0 → 1
+  t: number; // the shader's clock in seconds
+}
+
+export function frameAt(el: number): Frame {
+  const k = Math.floor(el / CYCLE);
+  const r = el - k * CYCLE;
+  const i0 = k % FORMS.length;
+  const i1 = (k + 1) % FORMS.length;
+  const mx = r < HOLD ? 0 : io((r - HOLD) / MORPH);
+  const fade = io(Math.min(1, el / INTRO));
+  return { k, r, i0, i1, mx, fade, t: el / 1000 };
+}
+
+export interface LabelState {
+  opacity: number;
+  y: number; // px, + is down
+}
+
+/** Label j's state in a frame. Only the current form's label shows; it leaves as soon as the morph starts. */
+export function labelAt(j: number, { k, r, i0 }: Frame): LabelState {
+  if (j !== i0) return { opacity: 0, y: 0 };
+  const inT = Math.min(1, Math.max(0, (r - (k === 0 ? LABEL_IN_DELAY_FIRST : LABEL_IN_DELAY)) / LABEL_IN));
+  const outT = r < HOLD ? 0 : Math.min(1, (r - HOLD) / LABEL_OUT);
+  return {
+    opacity: io(inT) * (1 - outT),
+    y: (1 - io(inT)) * LABEL_RISE - outT * LABEL_LIFT,
+  };
+}
+
+/** The label's inline style strings, written every frame (blur grows as it fades). */
+export const labelStyle = ({ opacity, y }: LabelState) => ({
+  opacity: opacity.toFixed(3),
+  transform: `translateY(${y}px)`,
+  filter: `blur(${((1 - opacity) * LABEL_BLUR).toFixed(1)}px)`,
+});
+```
+
+### M1 · The clock (`src/lib/clock.ts`, copy this exactly)
+```ts
+import { useEffect, useRef } from "react";
+import { REDUCED_MOTION_EL, SPEED } from "./timeline";
+
+// One requestAnimationFrame loop shared by the canvas and the labels, so they all read the same el (ms since the loop
+// started, times SPEED; it never wraps). With prefers-reduced-motion each subscriber is drawn once, at
+// REDUCED_MOTION_EL.
+
+type Tick = (el: number) => void;
+
+const subscribers = new Set<Tick>();
+let frame = 0;
+let start = -1;
+
+const loop = (now: number) => {
+  frame = requestAnimationFrame(loop);
+  if (start < 0) start = now;
+  const el = (now - start) * SPEED;
+  subscribers.forEach((tick) => tick(el));
+};
+
+export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+export function useClock(tick: Tick, running: boolean) {
+  const tickRef = useRef(tick);
+  useEffect(() => {
+    tickRef.current = tick;
+  });
+
+  useEffect(() => {
+    if (!running) return;
+    const subscriber: Tick = (el) => tickRef.current(el);
+    if (reducedMotion()) {
+      subscriber(REDUCED_MOTION_EL);
+      return;
+    }
+    subscribers.add(subscriber);
+    if (subscribers.size === 1) {
+      start = -1;
+      frame = requestAnimationFrame(loop);
+    }
+    return () => {
+      subscribers.delete(subscriber);
+      if (subscribers.size === 0) cancelAnimationFrame(frame);
+    };
+  }, [running]);
+}
+```
+One rAF loop for everyone: the canvas and the five labels each subscribe with `useClock(tick, ready)`, and every
+frame they all get the same `el`. It starts when `ready` turns true (fonts loaded), so `el = 0` is the first frame
+after the fonts are in.
+
+### M2 · The field (in `FormField`)
+Every frame: `frameAt(el)` → uniforms `t` (seconds), `f0`, `f1` (form indices), `mx` (eased morph), `fade` (eased
+intro), the six colours (edge, warm, cool of `f0` and of `f1`) and `off`; then draw.
+- Intro: `fade` goes 0 → 1 over 0 – 900 ms with the cubic ease-in-out `io`.
+- Each form: holds while `r < 1700` ms (`mx = 0`), then `mx = io((r − 1700) / 1000)` over 1000 ms. At `r = 2700` the
+  next form becomes `f0` with `mx = 0`: seamless, because the end of one morph is exactly the next form.
+- The warp and grain read `t = el / 1000`, which never wraps.
+
+### M3 · Labels (in `FormLabel`)
+Every frame each label writes `labelStyle(labelAt(index, frameAt(el)))`: `opacity` (3 decimals),
+`transform: translateY(…px)` and `filter: blur(…px)` (1 decimal) where blur = (1 − opacity) · 6.
+- In: from `r = 540` ms on the first form (it waits for the fade-in), `r = 150` ms on every later one; over 500 ms,
+  eased with `io`; opacity 0 → 1, y 14 → 0 px, blur 6 → 0 px.
+- Out: from `r = 1700` (the morph's start) over 350 ms, linear: opacity → 0, y → −10 px, blur → 6 px.
+- Any label that isn't the current form's: opacity 0, y 0, blur 6 px.
+
+### M4 · Resize
+`useStageFit` re-reads the fit on `resize`; a changed `bleedX`/`bleedY` resizes the canvas, which clears it, so
+`FormField` redraws the current moment at once. The labels stay put in stage px.
+
+### M5 · Load
+Until the fonts are in (at most 3 s: `FONT_WAIT` in `App.tsx`), the canvas shows its first frame (black: `fade` is 0)
+and the labels are hidden; then the clock starts at `el = 0`. If the font files hang, it starts at 3 s and the labels
+swap to Geist when the files arrive. (A hung Google Fonts *stylesheet* blocks the page before any script runs; that's
+the browser, not the app.)
+
+### WebGL unavailable or lost
+- No WebGL (or the shader fails to compile): no canvas drawing, the `#050608` stage square shows on black and the
+  labels still play over it. Errors are logged, nothing throws.
+- Context lost: `preventDefault()` on `webglcontextlost` (so the browser restores it), and on
+  `webglcontextrestored` the field is set up again and redrawn (`FormField` does both).
+
+### Reduced motion (`prefers-reduced-motion: reduce`)
+Read once when the clock starts. Nothing moves: each subscriber is drawn once at `el = 1400` ms (the first form, fully faded in, its label fully in,
+grain frozen).
+
+## Build order
+1. Create the project, delete the demo files, add `index.html`, `tokens.css`, `global.css`, `main.tsx` and
+   `forms.ts`.
+2. Add `stage.ts` and `Stage` with an empty stage: at 1080 × 1080 the `#050608` square fills the window; at 1440 × 900
+   it's a 900 px square centred on black.
+3. Add `field.ts`, `clock.ts`, `timeline.ts`, `FormField`, `GradientForms` and `App`: the field fades in from black and
+   the five forms play, 2.7 s each; the field reaches the window's edges at any window shape.
+4. Add `FormLabel`: each label rises in out of a blur at its position and lifts away when its form starts to morph.
+5. Check reduced motion, a window resize mid-play, and the Done-when list.
+After each step: run the project and check it before going on.
+
+## Done when
+- [ ] `npm run build` passes with TypeScript strict; no console errors or warnings in the production build.
+- [ ] At 1080 × 1080: the field fades in from black over 0.9 s on Dusk Signal (bright mass on the right, pink at the
+      top right, violet `#3A1BD0` at the bottom right, a pale pink rim along its edge, black-violet field on the
+      left), all of it under fine, flickering film grain.
+- [ ] At about 1.4 s the label reads "GRADIENT · 01" / "Dusk Signal" / "■ #FF4F7A ■ #3A1BD0 ■ #FFD6E6" with its left
+      edge at x 620 and the label box's top at y 820; the name is light (Geist 200) and about 287 px wide.
+- [ ] The forms play in order Dusk Signal → Ember Plume → Tidewater → Acid Fold → Cobalt Crest → Dusk Signal, each
+      holding 1.7 s and morphing 1 s (13.5 s for all five), shape and colours melting together; each label fades in
+      0.15 s after its form lands and is gone 0.35 s after the morph starts.
+- [ ] Labels: Ember Plume at 330, 830; Tidewater at 70, 96 (top left); Acid Fold at 64, 820; Cobalt Crest at 64, 440.
+- [ ] At 1440 × 900 the square is 900 px, centred, and the field fills the whole window with no visible square edge
+      (canvas buffer 1728 × 1080). At 390 × 844 the whole square shows centred, the field fills the screen (buffer
+      1080 × 2338). Nothing is cut off and there's no scroll at any size.
+- [ ] Reduced motion shows one still frame (Dusk Signal with its label). Without WebGL the labels play over a plain
+      `#050608` square.
+
+## Make it yours
+- **Names, colours and label positions:** `FORMS` in `src/content/forms.ts` (edge = the pale rim, warm and cool =
+  the body's gradient; the label lists warm, cool, edge). Move a label where its form leaves dark room.
+- **Shapes:** `F()` in `src/lib/field.ts`, one implicit curve per form (inside where it's positive); add a sixth form
+  with a new case in `F()` and a new entry in `FORMS`.
+- **Timing:** `HOLD`, `MORPH`, `INTRO` and `SPEED` in `src/lib/timeline.ts`.
+- **Grain:** the `gn` and `col+=gn*(.075+.22*lum*(1.-lum))` lines in the shader (`.075` on the darks, `.22` extra in
+  the mid-tones).
+- **Label type:** the `--index-*`, `--name-*`, `--hex-*` and `--chip-*` tokens in `src/styles/tokens.css`.
