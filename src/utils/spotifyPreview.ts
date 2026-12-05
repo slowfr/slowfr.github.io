@@ -9,7 +9,13 @@ export type PreviewPlaybackState =
 
 export interface SpotifyPreviewResolution {
   previewUrl: string | null
-  source: 'spotify' | 'itunes' | null
+  source: 'spotify' | null
+}
+
+export function shouldUseLocalPreviewApi(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase()
+  if (!normalized) return false
+  return !normalized.endsWith('.github.io')
 }
 
 export function isValidSpotifyTrackId(trackId: string): boolean {
@@ -28,6 +34,49 @@ function normalizeSafeHttpsUrl(raw: string | null | undefined): string | null {
   } catch {
     return null
   }
+}
+
+export function normalizeConfiguredPreviewEndpoint(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    const isLocalHttp =
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    if (parsed.protocol !== 'https:' && !isLocalHttp) {
+      return null
+    }
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    return null
+  }
+}
+
+export function resolvePreviewRequestUrl(
+  trackId: string,
+  hostname: string,
+  configuredEndpoint?: string | null,
+): string | null {
+  if (!isValidSpotifyTrackId(trackId)) return null
+
+  const externalBase = normalizeConfiguredPreviewEndpoint(configuredEndpoint)
+  const params = new URLSearchParams({ trackId })
+
+  if (externalBase) {
+    return `${externalBase}?${params.toString()}`
+  }
+
+  if (shouldUseLocalPreviewApi(hostname)) {
+    return `/api/spotify-preview?${params.toString()}`
+  }
+
+  return null
 }
 
 export function extractSpotifyEmbedPreviewUrl(html: string): string | null {
@@ -50,86 +99,6 @@ export function extractSpotifyEmbedPreviewUrl(html: string): string | null {
   }
 
   return null
-}
-
-export function buildItunesPreviewSearchUrl(song: string, artist: string): string {
-  const cleanArtist = artist.replace(/;/g, ' ').trim()
-  const cleanSong = song.trim()
-  const term = [cleanSong, cleanArtist].filter(Boolean).join(' ')
-  const params = new URLSearchParams({
-    term,
-    entity: 'song',
-    limit: '5',
-  })
-  return `https://itunes.apple.com/search?${params.toString()}`
-}
-
-export function buildSpotifyPreviewEndpointUrl(
-  trackId: string,
-  song: string,
-  artist: string,
-): string {
-  const params = new URLSearchParams({
-    trackId,
-    song,
-    artist,
-  })
-  return `/api/spotify-preview?${params.toString()}`
-}
-
-function normalizeMatchText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-}
-
-export function parseItunesPreviewResponse(
-  payload: unknown,
-  targetSong = '',
-  targetArtist = '',
-): string | null {
-  if (!payload || typeof payload !== 'object') return null
-  const results = (payload as { results?: unknown }).results
-  if (!Array.isArray(results) || results.length === 0) return null
-
-  const normSong = normalizeMatchText(targetSong)
-  const normArtist = normalizeMatchText(targetArtist.split(';')[0] ?? targetArtist)
-
-  let fallbackUrl: string | null = null
-
-  for (const item of results) {
-    if (!item || typeof item !== 'object') continue
-    const record = item as {
-      previewUrl?: unknown
-      trackName?: unknown
-      artistName?: unknown
-    }
-    const safePreview =
-      typeof record.previewUrl === 'string'
-        ? normalizeSafeHttpsUrl(record.previewUrl)
-        : null
-    if (!safePreview) continue
-
-    if (!fallbackUrl) fallbackUrl = safePreview
-
-    const trackNorm =
-      typeof record.trackName === 'string' ? normalizeMatchText(record.trackName) : ''
-    const artistNorm =
-      typeof record.artistName === 'string' ? normalizeMatchText(record.artistName) : ''
-
-    const songMatch =
-      !normSong || trackNorm.includes(normSong) || normSong.includes(trackNorm)
-    const artistMatch =
-      !normArtist || artistNorm.includes(normArtist) || normArtist.includes(artistNorm)
-
-    if (songMatch && artistMatch) {
-      return safePreview
-    }
-  }
-
-  return fallbackUrl
 }
 
 export interface AudioPreviewProgressState {

@@ -21,15 +21,13 @@ import {
   type LanyardSnapshot,
 } from '../utils/lanyard'
 import {
-  buildItunesPreviewSearchUrl,
-  buildSpotifyPreviewEndpointUrl,
   calculateAudioPreviewProgress,
   clampPreviewVolume,
   computeVerticalSliderVolume,
   computeVisualizerBars,
   decayVisualizerBars,
   DEFAULT_PREVIEW_VOLUME,
-  parseItunesPreviewResponse,
+  resolvePreviewRequestUrl,
   VISUALIZER_BAR_COUNT,
   VISUALIZER_MIN_LEVEL,
   type PreviewPlaybackState,
@@ -192,8 +190,6 @@ export function LanyardPresence() {
   const statusMeta = getDiscordStatusMeta(presence.status)
   const spotify = presence.spotify
   const activeTrackId = spotify?.trackId ?? null
-  const activeTrackSong = spotify?.song ?? ''
-  const activeTrackArtist = spotify?.artist ?? ''
 
   useEffect(() => {
     const cleanupAudioGraph = () => {
@@ -230,37 +226,22 @@ export function LanyardPresence() {
       setPreviewElapsedSec(0)
       setPreviewDurationSec(30)
 
-      let resolvedUrl: string | null = null
-      try {
-        const res = await fetch(
-          buildSpotifyPreviewEndpointUrl(
-            activeTrackId,
-            activeTrackSong,
-            activeTrackArtist,
-          ),
-          { signal: controller.signal },
-        )
-        if (res.ok) {
-          const data = (await res.json()) as SpotifyPreviewResolution
-          resolvedUrl = data.previewUrl ?? null
-        }
-      } catch {
-        // Ignore and try client-side iTunes fallback below
-      }
-
-      if (!resolvedUrl && !cancelled && !controller.signal.aborted) {
-        try {
-          const fallbackRes = await fetch(
-            buildItunesPreviewSearchUrl(activeTrackSong, activeTrackArtist),
-            { signal: controller.signal },
-          )
-          if (fallbackRes.ok) {
-            const json: unknown = await fallbackRes.json()
-            resolvedUrl = parseItunesPreviewResponse(
-              json,
-              activeTrackSong,
-              activeTrackArtist,
+      const endpointUrl =
+        typeof window !== 'undefined'
+          ? resolvePreviewRequestUrl(
+              activeTrackId,
+              window.location.hostname,
+              import.meta.env.VITE_SPOTIFY_PREVIEW_API_URL,
             )
+          : null
+
+      let resolvedUrl: string | null = null
+      if (endpointUrl) {
+        try {
+          const res = await fetch(endpointUrl, { signal: controller.signal })
+          if (res.ok) {
+            const data = (await res.json()) as SpotifyPreviewResolution
+            resolvedUrl = data.previewUrl ?? null
           }
         } catch {
           // Preview unavailable
@@ -294,7 +275,7 @@ export function LanyardPresence() {
         audioRef.current = null
       }
     }
-  }, [activeTrackId, activeTrackSong, activeTrackArtist])
+  }, [activeTrackId])
 
   useEffect(() => {
     return () => {

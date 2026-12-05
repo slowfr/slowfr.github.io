@@ -2,10 +2,8 @@ import express from 'express'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  buildItunesPreviewSearchUrl,
   extractSpotifyEmbedPreviewUrl,
   isValidSpotifyTrackId,
-  parseItunesPreviewResponse,
   type SpotifyPreviewResolution,
 } from './src/utils/spotifyPreview.ts'
 
@@ -64,67 +62,30 @@ async function resolveSpotifyEmbedPreview(trackId: string): Promise<string | nul
   }
 }
 
-async function resolveItunesPreview(
-  song: string,
-  artist: string,
-): Promise<string | null> {
-  if (!song.trim()) return null
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 6000)
-  try {
-    const res = await fetch(buildItunesPreviewSearchUrl(song, artist), {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
-    if (!res.ok) return null
-    const json: unknown = await res.json()
-    return parseItunesPreviewResponse(json, song, artist)
-  } catch {
-    return null
-  } finally {
-    clearTimeout(timeout)
-  }
-}
-
 async function startServer() {
   const app = express()
 
   app.get('/api/spotify-preview', async (req, res) => {
     const trackId =
       typeof req.query.trackId === 'string' ? req.query.trackId.trim() : ''
-    const song = typeof req.query.song === 'string' ? req.query.song.trim() : ''
-    const artist =
-      typeof req.query.artist === 'string' ? req.query.artist.trim() : ''
 
     if (!isValidSpotifyTrackId(trackId)) {
       res.status(400).json({ previewUrl: null, source: null })
       return
     }
 
-    const cacheKey = `${trackId}|${song.toLowerCase()}|${artist.toLowerCase()}`
-    const cached = getCachedPreview(cacheKey)
+    const cached = getCachedPreview(trackId)
     if (cached) {
       res.json(cached)
       return
     }
 
     const spotifyUrl = await resolveSpotifyEmbedPreview(trackId)
-    if (spotifyUrl) {
-      const result: SpotifyPreviewResolution = {
-        previewUrl: spotifyUrl,
-        source: 'spotify',
-      }
-      setCachedPreview(cacheKey, result)
-      res.json(result)
-      return
-    }
-
-    const itunesUrl = await resolveItunesPreview(song, artist)
     const result: SpotifyPreviewResolution = {
-      previewUrl: itunesUrl,
-      source: itunesUrl ? 'itunes' : null,
+      previewUrl: spotifyUrl,
+      source: spotifyUrl ? 'spotify' : null,
     }
-    setCachedPreview(cacheKey, result)
+    setCachedPreview(trackId, result)
     res.json(result)
   })
 

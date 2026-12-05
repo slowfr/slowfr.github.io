@@ -29,7 +29,6 @@ import {
   parseLanyardResponse,
 } from '../src/utils/lanyard.ts'
 import {
-  buildItunesPreviewSearchUrl,
   calculateAudioPreviewProgress,
   clampPreviewVolume,
   computeVerticalSliderVolume,
@@ -38,7 +37,9 @@ import {
   DEFAULT_PREVIEW_VOLUME,
   extractSpotifyEmbedPreviewUrl,
   isValidSpotifyTrackId,
-  parseItunesPreviewResponse,
+  normalizeConfiguredPreviewEndpoint,
+  resolvePreviewRequestUrl,
+  shouldUseLocalPreviewApi,
   VISUALIZER_BAR_COUNT,
   VISUALIZER_MIN_LEVEL,
 } from '../src/utils/spotifyPreview.ts'
@@ -652,26 +653,43 @@ test('spotifyPreview helpers validate track IDs, extract preview URLs, and compu
     null,
   )
 
-  const itunesUrl = parseItunesPreviewResponse(
-    {
-      results: [
-        {
-          trackName: 'Other Song',
-          artistName: 'Random',
-          previewUrl: 'https://audio-ssl.itunes.apple.com/other.m4a',
-        },
-        {
-          trackName: 'Disappear (Pastel Ghost Remix)',
-          artistName: 'Virgo',
-          previewUrl: 'https://audio-ssl.itunes.apple.com/exact.m4a',
-        },
-      ],
-    },
-    'Disappear - Pastel Ghost Remix',
-    'Virgo; Pastel Ghost',
+  assert.equal(shouldUseLocalPreviewApi('localhost'), true)
+  assert.equal(shouldUseLocalPreviewApi('slowfr.github.io'), false)
+  assert.equal(shouldUseLocalPreviewApi(''), false)
+
+  assert.equal(normalizeConfiguredPreviewEndpoint(undefined), null)
+  assert.equal(normalizeConfiguredPreviewEndpoint('   '), null)
+  assert.equal(normalizeConfiguredPreviewEndpoint('http://insecure.example/worker'), null)
+  assert.equal(
+    normalizeConfiguredPreviewEndpoint('http://localhost:8787/?unused=1#hash'),
+    'http://localhost:8787/',
   )
-  assert.equal(itunesUrl, 'https://audio-ssl.itunes.apple.com/exact.m4a')
-  assert.ok(buildItunesPreviewSearchUrl('Disappear', 'Virgo; Pastel Ghost').includes('entity=song'))
+  assert.equal(
+    normalizeConfiguredPreviewEndpoint('https://spotify-preview.example.workers.dev?foo=bar'),
+    'https://spotify-preview.example.workers.dev/',
+  )
+
+  const trackId = '7lT3OZsTIWXSYSwrb07Bqq'
+  assert.equal(
+    resolvePreviewRequestUrl(trackId, 'slowfr.github.io', 'https://spotify-preview.example.workers.dev'),
+    `https://spotify-preview.example.workers.dev/?trackId=${trackId}`,
+  )
+  assert.equal(
+    resolvePreviewRequestUrl(trackId, 'localhost', 'https://spotify-preview.example.workers.dev'),
+    `https://spotify-preview.example.workers.dev/?trackId=${trackId}`,
+  )
+  assert.equal(
+    resolvePreviewRequestUrl(trackId, 'slowfr.github.io', ''),
+    null,
+  )
+  assert.equal(
+    resolvePreviewRequestUrl(trackId, 'localhost', ''),
+    `/api/spotify-preview?trackId=${trackId}`,
+  )
+  assert.equal(
+    resolvePreviewRequestUrl('../bad', 'localhost', 'https://spotify-preview.example.workers.dev'),
+    null,
+  )
 
   assert.deepEqual(calculateAudioPreviewProgress(12, 29.7), {
     elapsedLabel: '0:12',

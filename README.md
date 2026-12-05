@@ -15,6 +15,6 @@ A personal bio and photography portfolio site, fully AI-coded. Built to bring to
 
 - **AI-coded workflow**: Designed, iterated, and built end to end through AI-assisted coding rather than hand-written boilerplate.
 - **Frontend & motion**: React 19, TypeScript, Vite 8, Tailwind CSS 4, GSAP (`ScrollTrigger`, `SplitText`), and Lenis smooth scrolling, with dot-matrix typography (`Doto`) and sans-serif copy (`Bricolage Grotesque`).
-- **Audio & Web APIs**: Web Audio API (`AudioContext` + `AnalyserNode`) for real-time frequency visualization, paired with an Express `/api/spotify-preview` endpoint that fetches Spotify embed preview URLs with an iTunes Search fallback.
+- **Audio & Web APIs**: Web Audio API (`AudioContext` + `AnalyserNode`) for real-time frequency visualization, resolving 30-second Spotify previews via Spotify embed metadata through `/api/spotify-preview` on Node hosts or an optional Cloudflare Worker (`VITE_SPOTIFY_PREVIEW_API_URL`) for static hosting.
 - **Telemetry & EXIF**: Open-Meteo API for weather data, `time.now` and Cloudflare trace for accurate timezone clock sync, Lanyard API for Discord/Spotify state, and `exifr` via a custom Vite virtual module for camera metadata.
 - **Persistence**: Cloud Firestore (`site_stats/views`) with strict security rules allowing only public reads on the aggregate counter and single-step `+1` increments, paired with per-session deduplication in `sessionStorage`.
