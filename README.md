@@ -1,6 +1,6 @@
 # vix2powered / slowframes
 
-A personal bio and photography portfolio site, fully AI-coded. Built to bring together live presence, local telemetry, music previews, and Pixel 7 Pro photography in one dark, dot-matrix interface.
+A personal bio and photography portfolio site, fully AI-coded with Gemini 4 Hydrogen.
 
 ## What it features
 
