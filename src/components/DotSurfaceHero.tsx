@@ -646,7 +646,7 @@ export function DotSurfaceHero() {
               tech, gaming, music, photography
             </p>
             <p className="font-sans text-sm leading-relaxed text-muted">
-              I build PCs, mess around with AI to make cool stuff, and barely ever leave
+              I build PCs, always messing around with AI to make cool stuff, and barely ever leave
               the house. Mostly online, playing games, or stepping out only when something
               looks worth taking a photo of.
             </p>

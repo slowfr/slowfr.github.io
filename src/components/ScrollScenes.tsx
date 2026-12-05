@@ -50,7 +50,7 @@ const SCENES: readonly SceneSpec[] = [
   {
     id: 'music',
     heading: 'music',
-    copy: 'Whatever sounds good really. Lots of breakcore and jungle, atmospheric udie-style tracks, puresnow, and chill Lil Peep stuff.',
+    copy: 'Whatever sounds good really. Lots of breakcore and jungle, atmospheric udie-style tracks, puresnow, and other chill stuff.',
     detailLabel: 'sounds',
     detailValue: 'breakcore · jungle · puresnow · udiennx · chill',
     palette: SCENE_PALETTES[2],
