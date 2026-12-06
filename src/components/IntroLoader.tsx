@@ -6,8 +6,8 @@ import {
   useRef,
   useState,
 } from 'react'
-import { gsap } from '../lib/gsap'
-import { getLenis } from '../lib/lenis'
+import { gsap, ScrollTrigger } from '../lib/gsap'
+import { lockLenisScroll, unlockLenisScroll } from '../lib/lenis'
 import { EYE_SHADER_TIMING } from '../utils/asciiEyeShader'
 import {
   createBootTimeline,
@@ -90,15 +90,18 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
     return () => mql.removeEventListener('change', onChange)
   }, [])
 
-  // Lock page scroll while the fullscreen intro is on screen
+  // Lock page vertical scroll while intro is active without shifting scrollbar gutter
   useEffect(() => {
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    getLenis()?.stop()
+    lockLenisScroll()
 
     return () => {
       document.body.style.overflow = previousOverflow
-      getLenis()?.start()
+      unlockLenisScroll()
+      window.requestAnimationFrame(() => {
+        ScrollTrigger.refresh()
+      })
     }
   }, [])
 

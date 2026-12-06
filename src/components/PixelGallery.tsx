@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pixelPhotos, type PixelPhoto } from 'virtual:pixel-gallery'
 import { Flip, gsap, ScrollTrigger } from '../lib/gsap'
-import { getLenis } from '../lib/lenis'
+import { lockLenisScroll, unlockLenisScroll } from '../lib/lenis'
 import { formatPhotoCounter, stepGalleryIndex } from '../utils/galleryCarousel'
 import { PhotoCarousel } from './PhotoCarousel'
 
@@ -175,13 +175,9 @@ export function PixelGallery() {
   useEffect(() => {
     if (openIndex === null || isClosing) return
 
-    const lenis = getLenis()
     const prevOverflow = document.body.style.overflow
-    if (lenis) {
-      lenis.stop()
-    } else {
-      document.body.style.overflow = 'hidden'
-    }
+    document.body.style.overflow = 'hidden'
+    lockLenisScroll()
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -199,11 +195,8 @@ export function PixelGallery() {
     window.addEventListener('keydown', onKeyDown)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      if (lenis) {
-        lenis.start()
-      } else {
-        document.body.style.overflow = prevOverflow
-      }
+      unlockLenisScroll()
+      document.body.style.overflow = prevOverflow
     }
   }, [openIndex, isClosing, handleClosePhoto, stepLightbox])
 

@@ -19,6 +19,7 @@
   html {
     background-color: var(--color-base);
     color-scheme: dark;
+    scrollbar-gutter: stable;
   }
 
   body {
@@ -28,6 +29,16 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  header,
+  main,
+  footer {
+    overflow-x: clip;
+  }
+
+  .pin-spacer {
+    max-width: 100%;
   }
 
   ::selection {
