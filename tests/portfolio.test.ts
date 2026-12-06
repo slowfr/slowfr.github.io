@@ -73,6 +73,28 @@ import {
   dampSceneProgress,
   SCENE_PALETTES,
 } from '../src/lib/sceneField.ts'
+import {
+  computeSwipeNavigationDelta,
+  formatPhotoCounter,
+  resolveCarouselAdjacentIndices,
+  stepGalleryIndex,
+  wrapGalleryIndex,
+} from '../src/utils/galleryCarousel.ts'
+import {
+  computeWordmarkMorphTransform,
+  CUTSCENE_LINES,
+  pickCutsceneLine,
+} from '../src/utils/introLoader.ts'
+import {
+  ASCII_EYE_RAMP,
+  createAsciiEyeShaderEngine,
+  EYE_SHADE_LEVELS,
+  EYE_SHADER_TIMING,
+} from '../src/utils/asciiEyeShader.ts'
+import {
+  createBootTimeline,
+  evaluateBootFrame,
+} from '../src/utils/bootSequence.ts'
 
 test('parseWeatherResponse extracts finite metrics and local HH:mm sunrise/sunset', () => {
   const parsed = parseWeatherResponse({
@@ -759,5 +781,132 @@ test('viewsCounter helpers validate integer counts, format singular/plural label
   markViewRecordedInSession(mockStorage)
   assert.equal(hasRecordedViewInSession(mockStorage), true)
   assert.equal(hasRecordedViewInSession(null), false)
+})
+
+test('galleryCarousel helpers wrap indices, format counters, compute neighbors, and threshold swipes', () => {
+  assert.equal(wrapGalleryIndex(0, 7), 0)
+  assert.equal(wrapGalleryIndex(7, 7), 0)
+  assert.equal(wrapGalleryIndex(-1, 7), 6)
+  assert.equal(wrapGalleryIndex(-8, 7), 6)
+  assert.equal(wrapGalleryIndex(3, 0), 0)
+
+  assert.equal(stepGalleryIndex(0, -1, 7), 6)
+  assert.equal(stepGalleryIndex(6, 1, 7), 0)
+  assert.equal(stepGalleryIndex(2, 3, 7), 5)
+  assert.equal(stepGalleryIndex(2, 1, 0), 0)
+
+  assert.equal(formatPhotoCounter(0, 7), '01 / 07')
+  assert.equal(formatPhotoCounter(6, 7), '07 / 07')
+  assert.equal(formatPhotoCounter(-1, 7), '07 / 07')
+  assert.equal(formatPhotoCounter(9, 12), '10 / 12')
+  assert.equal(formatPhotoCounter(0, 0), '00 / 00')
+
+  assert.deepEqual(resolveCarouselAdjacentIndices(0, 7), { prev: 6, next: 1 })
+  assert.deepEqual(resolveCarouselAdjacentIndices(6, 7), { prev: 5, next: 0 })
+  assert.deepEqual(resolveCarouselAdjacentIndices(0, 1), { prev: 0, next: 0 })
+
+  assert.equal(computeSwipeNavigationDelta(-60), 1)
+  assert.equal(computeSwipeNavigationDelta(60), -1)
+  assert.equal(computeSwipeNavigationDelta(-18), 0)
+  assert.equal(computeSwipeNavigationDelta(Number.NaN), 0)
+})
+
+test('introLoader helpers provide bounded cutscene lines and exact morph geometry', () => {
+  assert.ok(CUTSCENE_LINES.includes('this website looks better in a desktop environment'))
+  assert.equal(pickCutsceneLine(CUTSCENE_LINES, 0), CUTSCENE_LINES[0])
+  assert.equal(pickCutsceneLine(CUTSCENE_LINES, 0.9999), CUTSCENE_LINES[CUTSCENE_LINES.length - 1])
+  assert.equal(pickCutsceneLine(CUTSCENE_LINES, -5), CUTSCENE_LINES[0])
+  assert.equal(pickCutsceneLine(CUTSCENE_LINES, Number.NaN), CUTSCENE_LINES[0])
+  assert.equal(pickCutsceneLine([]), '')
+
+  // Center of top banner (left=70, top=40, w=1300, h=120) -> center (720, 100)
+  // Hero wordmark (left=120, top=290, w=650, h=60) -> center (445, 320)
+  const morph = computeWordmarkMorphTransform(
+    { left: 70, top: 40, width: 1300, height: 120 },
+    { left: 120, top: 290, width: 650, height: 60 },
+  )
+  assert.equal(morph.dx, -275)
+  assert.equal(morph.dy, 220)
+  assert.equal(morph.scale, 0.5)
+
+  // Degenerate zero-width source clamps cleanly without division by zero
+  const safe = computeWordmarkMorphTransform(
+    { left: 0, top: 0, width: 0, height: 0 },
+    { left: 100, top: 200, width: 300, height: 40 },
+  )
+  assert.ok(Number.isFinite(safe.dx) && Number.isFinite(safe.dy) && Number.isFinite(safe.scale))
+})
+
+test('asciiEyeShader renders monochrome glyph indices and shade levels across open, blink, and pupil zoom phases', () => {
+  assert.equal(ASCII_EYE_RAMP.length, 70)
+  const engine = createAsciiEyeShaderEngine({ cols: 60, rows: 22 })
+
+  const openFrame = engine.renderFrame(1.45, 1 / 30)
+  assert.equal(openFrame.glyphIndices.length, 60 * 22)
+  assert.equal(openFrame.shades.length, 60 * 22)
+
+  let openBrightCount = 0
+  for (let i = 0; i < openFrame.glyphIndices.length; i += 1) {
+    assert.ok(openFrame.glyphIndices[i] >= 0 && openFrame.glyphIndices[i] < ASCII_EYE_RAMP.length)
+    assert.ok(openFrame.shades[i] >= 0 && openFrame.shades[i] < EYE_SHADE_LEVELS)
+    if (openFrame.shades[i] >= 12) openBrightCount += 1
+  }
+  assert.ok(openBrightCount > 40, 'Expected visible sclera/iris highlights when eye is open')
+
+  // Mid-blink peak closes eyelids sharply, reducing bright sclera area compared to open eye
+  const blinkFrame = engine.renderFrame(EYE_SHADER_TIMING.blinkAt + 0.1, 1 / 30)
+  let blinkBrightCount = 0
+  for (let i = 0; i < blinkFrame.shades.length; i += 1) {
+    if (blinkFrame.shades[i] >= 16) blinkBrightCount += 1
+  }
+  assert.ok(blinkBrightCount < openBrightCount)
+
+  // Late zoom frame executes cleanly without NaN or out-of-range outputs
+  const zoomFrame = engine.renderFrame(EYE_SHADER_TIMING.totalCutsceneSec - 0.1, 1 / 30)
+  assert.equal(zoomFrame.glyphIndices.length, 60 * 22)
+  assert.ok(zoomFrame.glyphIndices.some((g) => g > 0))
+})
+
+test('bootSequence helpers progress deterministically through kernel/systemd log, slowfr-os login, blackout, and handoff', () => {
+  const timeline = createBootTimeline(42)
+  assert.ok(timeline.logEntries.length >= 20)
+  assert.ok(timeline.loginStartSec > 1 && timeline.loginStartSec < 3.5)
+  assert.ok(timeline.blackoutStartSec > timeline.loginStartSec + 1.5)
+  assert.ok(timeline.totalSec > timeline.blackoutStartSec)
+
+  // Initial log phase starts with Linux kernel lines and ends scrolled near Graphical Interface target
+  const startFrame = evaluateBootFrame(timeline, 0)
+  assert.equal(startFrame.phase, 'log')
+  assert.ok(startFrame.logLines.length >= 1)
+
+  const midLogFrame = evaluateBootFrame(timeline, timeline.loginStartSec - 0.05)
+  assert.equal(midLogFrame.phase, 'log')
+  const renderedLogText = midLogFrame.logLines
+    .map((segs) => segs.map((s) => s.text).join(''))
+    .join('\n')
+  assert.ok(renderedLogText.includes('[  OK  ]'))
+  assert.ok(renderedLogText.includes('Graphical Interface'))
+
+  // Login phase displays slowfr-os tty1, types vix2powered, prints MOTD, and runs launch command
+  const loginEarly = evaluateBootFrame(timeline, timeline.loginStartSec + 0.05)
+  assert.equal(loginEarly.phase, 'login')
+  const earlyText = loginEarly.loginLines.map((l) => l.segments.map((s) => s.text).join('')).join('\n')
+  assert.ok(earlyText.includes('slowfr-os 6.12 LTS slowfr tty1'))
+  assert.ok(earlyText.includes('slowfr login: '))
+
+  const loginLate = evaluateBootFrame(timeline, timeline.blackoutStartSec - 0.05)
+  assert.equal(loginLate.phase, 'login')
+  const lateText = loginLate.loginLines.map((l) => l.segments.map((s) => s.text).join('')).join('\n')
+  assert.ok(lateText.includes('vix2powered@slowfr:~$ ./start-ui --cutscene'))
+
+  // Immediate blackout clears all terminal lines right before cutscene starts
+  const blackoutFrame = evaluateBootFrame(timeline, timeline.blackoutStartSec + 0.05)
+  assert.equal(blackoutFrame.phase, 'blackout')
+  assert.equal(blackoutFrame.logLines.length, 0)
+  assert.equal(blackoutFrame.loginLines.length, 0)
+
+  // Final handoff marks sequence done
+  const doneFrame = evaluateBootFrame(timeline, timeline.totalSec)
+  assert.equal(doneFrame.phase, 'done')
 })
 

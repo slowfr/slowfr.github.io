@@ -26,7 +26,13 @@ interface CharacterMover {
   wghtTo: gsap.QuickToFunc
 }
 
-export function DotSurfaceHero() {
+export type IntroPhase = 'loading' | 'morphing' | 'done'
+
+interface DotSurfaceHeroProps {
+  introPhase?: IntroPhase
+}
+
+export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
   const rootRef = useRef<HTMLElement>(null)
   const bgWrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -38,6 +44,14 @@ export function DotSurfaceHero() {
   const weatherWrapRef = useRef<HTMLDivElement>(null)
 
   const activeNameRef = useRef<0 | 1>(0)
+  const introPhaseRef = useRef<IntroPhase>(introPhase)
+  const cameFromIntroRef = useRef<boolean>(introPhase === 'loading')
+  const shouldRevealHero = introPhase !== 'loading'
+
+  useEffect(() => {
+    introPhaseRef.current = introPhase
+  }, [introPhase])
+
   const [activeName, setActiveName] = useState<0 | 1>(0)
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
@@ -331,7 +345,7 @@ export function DotSurfaceHero() {
     }
   }, [reducedMotion])
 
-  // Entrance timeline
+  // Entrance timeline (waits for IntroLoader morph when active)
   useGSAP(
     () => {
       const canvas = canvasRef.current
@@ -339,6 +353,16 @@ export function DotSurfaceHero() {
       const copy = copyRef.current
       const cta = ctaRef.current
       const weatherWrap = weatherWrapRef.current
+
+      if (!shouldRevealHero) {
+        gsap.set([canvas, copy, cta, weatherWrap].filter(Boolean), {
+          autoAlpha: 0,
+        })
+        if (titleWrap) {
+          gsap.set(titleWrap, { autoAlpha: 1, y: 0 })
+        }
+        return
+      }
 
       if (reducedMotion) {
         gsap.set([canvas, titleWrap, copy, cta, weatherWrap].filter(Boolean), {
@@ -357,12 +381,16 @@ export function DotSurfaceHero() {
         )
       }
       if (titleWrap) {
-        tl.fromTo(
-          titleWrap,
-          { autoAlpha: 0, y: 18 },
-          { autoAlpha: 1, y: 0, duration: 0.72 },
-          0.12,
-        )
+        if (cameFromIntroRef.current) {
+          gsap.set(titleWrap, { autoAlpha: 1, y: 0 })
+        } else {
+          tl.fromTo(
+            titleWrap,
+            { autoAlpha: 0, y: 18 },
+            { autoAlpha: 1, y: 0, duration: 0.72 },
+            0.12,
+          )
+        }
       }
       if (copy) {
         tl.fromTo(
@@ -399,7 +427,7 @@ export function DotSurfaceHero() {
         )
       }
     },
-    { scope: rootRef, dependencies: [reducedMotion] },
+    { scope: rootRef, dependencies: [reducedMotion, shouldRevealHero] },
   )
 
   // Scroll-triggered background opacity and hue shift into ScrollScenes
@@ -518,6 +546,7 @@ export function DotSurfaceHero() {
 
         onResize = () => measure()
         onPointerMove = (event: PointerEvent) => {
+          if (introPhaseRef.current !== 'done') return
           const activeGroup = moversRef.current[activeNameRef.current]
           for (const mover of activeGroup) {
             const dx = event.clientX - mover.cx
@@ -625,8 +654,11 @@ export function DotSurfaceHero() {
               >
                 <span
                   ref={nameZeroRef}
+                  data-hero-wordmark
                   aria-hidden={activeName !== 0}
-                  className="col-start-1 row-start-1 whitespace-nowrap"
+                  className={`col-start-1 row-start-1 whitespace-nowrap ${
+                    introPhase !== 'done' ? 'opacity-0' : ''
+                  }`}
                 >
                   vix2powered
                 </span>
@@ -642,7 +674,7 @@ export function DotSurfaceHero() {
           </div>
 
           <div ref={copyRef} className="mt-6 max-w-md space-y-2.5">
-            <p className="font-sans text-base leading-relaxed text-ink/90">
+            <p className="font-sans text-[1rem] leading-relaxed text-ink/90">
               tech, gaming, music, photography
             </p>
             <p className="font-sans text-sm leading-relaxed text-muted">

@@ -2,6 +2,7 @@
 
 @theme {
   --font-display: 'Doto Variable', monospace;
+  --font-graffiti: 'Sedgwick Ave Display', sans-serif;
   --font-sans: 'Bricolage Grotesque Variable', system-ui, sans-serif;
 
   --color-base: #09090b;

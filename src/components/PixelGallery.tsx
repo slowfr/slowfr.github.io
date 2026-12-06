@@ -1,19 +1,20 @@
 import { useGSAP } from '@gsap/react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pixelPhotos, type PixelPhoto } from 'virtual:pixel-gallery'
-import { Draggable, Flip, gsap, ScrollTrigger } from '../lib/gsap'
+import { Flip, gsap, ScrollTrigger } from '../lib/gsap'
 import { getLenis } from '../lib/lenis'
+import { formatPhotoCounter, stepGalleryIndex } from '../utils/galleryCarousel'
+import { PhotoCarousel } from './PhotoCarousel'
 
-type GalleryView = 'grid' | 'rail'
-
-interface PendingCloseFlip {
-  photoId: string
-  state: Flip.FlipState
-}
+type GalleryView = 'carousel' | 'grid'
 
 export function PixelGallery() {
-  const [view, setView] = useState<GalleryView>('grid')
+  const [view, setView] = useState<GalleryView>('carousel')
+  const [activeIndex, setActiveIndex] = useState<number>(0)
   const [openIndex, setOpenIndex] = useState<number | null>(null)
+  const [isClosing, setIsClosing] = useState<boolean>(false)
+  const [brokenGridIds, setBrokenGridIds] = useState<Record<string, true>>({})
   const [isDesktopMd, setIsDesktopMd] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(min-width: 768px)').matches
@@ -29,11 +30,10 @@ export function PixelGallery() {
   const overlayRef = useRef<HTMLDivElement>(null)
   const overlayImgRef = useRef<HTMLImageElement>(null)
   const controlsRef = useRef<HTMLDivElement>(null)
-  const viewportRef = useRef<HTMLDivElement>(null)
-  const trackRef = useRef<HTMLDivElement>(null)
 
   const pendingOpenFlipRef = useRef<Flip.FlipState | null>(null)
-  const pendingCloseFlipRef = useRef<PendingCloseFlip | null>(null)
+  const prevOpenIndexRef = useRef<number | null>(null)
+  const closeTimelineRef = useRef<gsap.core.Timeline | null>(null)
   const refreshRafRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -56,6 +56,7 @@ export function PixelGallery() {
 
   useEffect(() => {
     return () => {
+      closeTimelineRef.current?.kill()
       if (refreshRafRef.current !== null) {
         window.cancelAnimationFrame(refreshRafRef.current)
       }
@@ -70,84 +71,109 @@ export function PixelGallery() {
     })
   }, [])
 
-  // Rail view Draggable
-  useGSAP(
-    () => {
-      if (view !== 'rail' || pixelPhotos.length === 0) return
-      const viewport = viewportRef.current
-      const track = trackRef.current
-      if (!viewport || !track) return
+  const handleOpenPhoto = useCallback(
+    (index: number, imgEl: HTMLImageElement | null) => {
+      closeTimelineRef.current?.kill()
+      closeTimelineRef.current = null
+      setIsClosing(false)
 
-      const getBounds = () => ({
-        minX: Math.min(0, viewport.clientWidth - track.offsetWidth),
-        maxX: 0,
-        minY: 0,
-        maxY: 0,
-      })
-
-      const [draggable] = Draggable.create(track, {
-        type: 'x',
-        inertia: true,
-        bounds: getBounds(),
-        onPress() {
-          gsap.killTweensOf(track)
-        },
-      })
-
-      const syncBounds = () => {
-        const bounds = getBounds()
-        const currentX = Number(gsap.getProperty(track, 'x')) || 0
-        if (currentX < bounds.minX) {
-          gsap.set(track, { x: bounds.minX })
-        } else if (currentX > 0) {
-          gsap.set(track, { x: 0 })
-        }
-        draggable?.applyBounds(bounds)
+      if (!reducedMotion && imgEl) {
+        pendingOpenFlipRef.current = Flip.getState(imgEl)
+      } else {
+        pendingOpenFlipRef.current = null
       }
-
-      const imgs = Array.from(track.querySelectorAll('img'))
-      imgs.forEach((img) => img.addEventListener('load', syncBounds))
-      window.addEventListener('resize', syncBounds)
-
-      return () => {
-        imgs.forEach((img) => img.removeEventListener('load', syncBounds))
-        window.removeEventListener('resize', syncBounds)
-        draggable?.kill()
-        gsap.killTweensOf(track)
-        gsap.set(track, { clearProps: 'x' })
-      }
+      setActiveIndex(index)
+      setOpenIndex(index)
     },
-    { scope: galleryRef, dependencies: [view] },
+    [reducedMotion],
   )
 
-  const handleOpenPhoto = (index: number, imgEl: HTMLImageElement | null) => {
-    if (!reducedMotion && imgEl) {
-      pendingOpenFlipRef.current = Flip.getState(imgEl)
-    } else {
-      pendingOpenFlipRef.current = null
-    }
-    setOpenIndex(index)
-  }
+  const stepLightbox = useCallback(
+    (delta: number) => {
+      if (pixelPhotos.length === 0 || isClosing) return
+      setOpenIndex((prev) => {
+        if (prev === null) return null
+        const next = stepGalleryIndex(prev, delta, pixelPhotos.length)
+        setActiveIndex(next)
+        return next
+      })
+    },
+    [isClosing],
+  )
 
   const handleClosePhoto = useCallback(() => {
-    if (openIndex === null) return
+    if (openIndex === null || isClosing) return
     const photo = pixelPhotos[openIndex]
+    const overlay = overlayRef.current
     const overlayImg = overlayImgRef.current
 
-    if (!reducedMotion && photo && overlayImg) {
-      pendingCloseFlipRef.current = {
-        photoId: photo.id,
-        state: Flip.getState(overlayImg),
-      }
-    } else {
-      pendingCloseFlipRef.current = null
+    if (reducedMotion || !overlay || !overlayImg || !photo) {
+      setIsClosing(false)
+      setOpenIndex(null)
+      return
     }
-    setOpenIndex(null)
-  }, [openIndex, reducedMotion])
 
-  // Pause/restore Lenis & keyboard navigation when lightbox is open
+    setIsClosing(true)
+    gsap.killTweensOf([overlay, overlayImg])
+
+    const imgRect = overlayImg.getBoundingClientRect()
+    const destEl = galleryRef.current?.querySelector<HTMLImageElement>(
+      `img[data-flip-id="${photo.id}"]`,
+    )
+    const destRect = destEl?.getBoundingClientRect() ?? null
+    const destVisible = Boolean(
+      destRect &&
+        destRect.width > 0 &&
+        destRect.height > 0 &&
+        destRect.bottom > 0 &&
+        destRect.top < window.innerHeight,
+    )
+
+    let targetX = 0
+    let targetY = 0
+    let targetScale = 0.96
+
+    if (destVisible && destRect && imgRect.width > 0 && imgRect.height > 0) {
+      targetX = destRect.left + destRect.width / 2 - (imgRect.left + imgRect.width / 2)
+      targetY = destRect.top + destRect.height / 2 - (imgRect.top + imgRect.height / 2)
+      targetScale = Math.min(1, Math.max(0.18, destRect.width / imgRect.width))
+    }
+
+    const tl = gsap.timeline({
+      onComplete: () => {
+        closeTimelineRef.current = null
+        setIsClosing(false)
+        setOpenIndex(null)
+      },
+    })
+    closeTimelineRef.current = tl
+
+    tl.to(
+      overlayImg,
+      {
+        x: targetX,
+        y: targetY,
+        scale: targetScale,
+        opacity: 0,
+        duration: 0.22,
+        ease: 'power3.inOut',
+      },
+      0,
+    )
+    tl.to(
+      overlay,
+      {
+        opacity: 0,
+        duration: 0.2,
+        ease: 'power2.out',
+      },
+      0,
+    )
+  }, [openIndex, isClosing, reducedMotion])
+
+  // Pause/restore Lenis & keyboard navigation while lightbox is actively open
   useEffect(() => {
-    if (openIndex === null) return
+    if (openIndex === null || isClosing) return
 
     const lenis = getLenis()
     const prevOverflow = document.body.style.overflow
@@ -163,16 +189,10 @@ export function PixelGallery() {
         handleClosePhoto()
       } else if (e.key === 'ArrowRight' && pixelPhotos.length > 0) {
         e.preventDefault()
-        setOpenIndex((prev) =>
-          prev === null ? null : (prev + 1) % pixelPhotos.length,
-        )
+        stepLightbox(1)
       } else if (e.key === 'ArrowLeft' && pixelPhotos.length > 0) {
         e.preventDefault()
-        setOpenIndex((prev) =>
-          prev === null
-            ? null
-            : (prev - 1 + pixelPhotos.length) % pixelPhotos.length,
-        )
+        stepLightbox(-1)
       }
     }
 
@@ -185,37 +205,38 @@ export function PixelGallery() {
         document.body.style.overflow = prevOverflow
       }
     }
-  }, [openIndex, handleClosePhoto])
+  }, [openIndex, isClosing, handleClosePhoto, stepLightbox])
 
-  // Flip open/close animations
+  // Flip open animation (runs strictly on fixed-layer overlay elements, never mutating grid DOM)
   useGSAP(
     () => {
-      if (openIndex !== null) {
-        const state = pendingOpenFlipRef.current
-        pendingOpenFlipRef.current = null
-        if (!reducedMotion && state && overlayImgRef.current) {
-          Flip.from(state, {
-            targets: overlayImgRef.current,
-            duration: 0.45,
-            ease: 'power3.out',
-          })
-        }
-        return
+      const wasClosed = prevOpenIndexRef.current === null
+      prevOpenIndexRef.current = openIndex
+
+      if (openIndex === null || isClosing) return
+      const state = pendingOpenFlipRef.current
+      pendingOpenFlipRef.current = null
+
+      if (overlayImgRef.current) {
+        gsap.set(overlayImgRef.current, { clearProps: 'x,y,scale,opacity' })
       }
 
-      const pendingClose = pendingCloseFlipRef.current
-      pendingCloseFlipRef.current = null
-      if (!reducedMotion && pendingClose && galleryRef.current) {
-        const target = galleryRef.current.querySelector<HTMLImageElement>(
-          `img[data-flip-id="${pendingClose.photoId}"]`,
+      if (reducedMotion) return
+
+      if (wasClosed && overlayRef.current) {
+        gsap.fromTo(
+          overlayRef.current,
+          { opacity: 0 },
+          { opacity: 1, duration: 0.2, ease: 'power2.out' },
         )
-        if (target) {
-          Flip.from(pendingClose.state, {
-            targets: target,
-            duration: 0.45,
-            ease: 'power3.out',
-          })
-        }
+      }
+
+      if (state && overlayImgRef.current) {
+        Flip.from(state, {
+          targets: overlayImgRef.current,
+          duration: 0.34,
+          ease: 'power3.out',
+        })
       }
     },
     { scope: galleryRef, dependencies: [openIndex, reducedMotion] },
@@ -226,6 +247,7 @@ export function PixelGallery() {
 
   const renderGridFigure = (photo: PixelPhoto, index: number) => {
     const hasMeta = Boolean(photo.specs || photo.date)
+    const isBroken = Boolean(brokenGridIds[photo.id])
     return (
       <figure key={photo.id} className="w-full">
         <button
@@ -235,26 +257,36 @@ export function PixelGallery() {
             handleOpenPhoto(index, img)
           }}
           aria-label={`Open photo ${index + 1}${photo.date ? ` (${photo.date})` : ''}`}
-          className="group block w-full cursor-pointer select-none overflow-hidden rounded-card border border-line bg-surface"
+          className="group block w-full cursor-zoom-in select-none overflow-hidden rounded-card border border-line bg-surface"
         >
-          <img
-            src={photo.src}
-            alt={photo.specs ? `${photo.camera} · ${photo.specs}` : photo.camera}
-            data-flip-id={photo.id}
-            loading="lazy"
-            width={photo.width ?? undefined}
-            height={photo.height ?? undefined}
-            onLoad={scheduleScrollTriggerRefresh}
-            className={`h-auto w-full ${
-              reducedMotion
-                ? ''
-                : 'transition-transform duration-500 ease-out group-hover:scale-[1.015]'
-            }`}
-          />
+          {isBroken ? (
+            <div className="flex aspect-[4/3] w-full select-none flex-col items-center justify-center gap-1 px-4 text-center">
+              <p className="font-display text-sm text-ink">{photo.camera}</p>
+              <p className="font-sans text-xs text-muted">{photo.filename}</p>
+            </div>
+          ) : (
+            <img
+              src={photo.src}
+              alt={photo.specs ? `${photo.camera} · ${photo.specs}` : photo.camera}
+              data-flip-id={photo.id}
+              draggable={false}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onLoad={scheduleScrollTriggerRefresh}
+              onError={() =>
+                setBrokenGridIds((prev) => ({ ...prev, [photo.id]: true }))
+              }
+              className={`h-auto w-full select-none [-webkit-user-drag:none] ${
+                reducedMotion
+                  ? ''
+                  : 'transition-transform duration-500 ease-out group-hover:scale-[1.015]'
+              }`}
+            />
+          )}
         </button>
 
         {hasMeta && (
-          <figcaption className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-xs text-muted">
+          <figcaption className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-xs tabular-nums text-muted">
             {photo.specs && <span>{photo.specs}</span>}
             {photo.date && <span>{photo.date}</span>}
           </figcaption>
@@ -287,7 +319,7 @@ export function PixelGallery() {
           <h2 className="font-display text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.9] tracking-tight text-ink">
             photos
           </h2>
-          <p className="mt-3 font-sans text-base text-muted">
+          <p className="mt-3 font-sans text-[1rem] text-muted">
             Shot on a Pixel 7 Pro.
           </p>
         </div>
@@ -296,27 +328,27 @@ export function PixelGallery() {
           <div className="flex items-center gap-2" role="group" aria-label="Gallery view">
             <button
               type="button"
+              onClick={() => setView('carousel')}
+              aria-pressed={view === 'carousel'}
+              className={`min-h-[44px] shrink-0 whitespace-nowrap cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
+                view === 'carousel'
+                  ? 'border-accent text-accent'
+                  : 'border-line text-muted hover:text-ink'
+              }`}
+            >
+              Carousel
+            </button>
+            <button
+              type="button"
               onClick={() => setView('grid')}
               aria-pressed={view === 'grid'}
-              className={`min-h-[44px] cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
+              className={`min-h-[44px] shrink-0 whitespace-nowrap cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
                 view === 'grid'
                   ? 'border-accent text-accent'
                   : 'border-line text-muted hover:text-ink'
               }`}
             >
               Grid
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('rail')}
-              aria-pressed={view === 'rail'}
-              className={`min-h-[44px] cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
-                view === 'rail'
-                  ? 'border-accent text-accent'
-                  : 'border-line text-muted hover:text-ink'
-              }`}
-            >
-              Rail
             </button>
           </div>
         )}
@@ -328,86 +360,41 @@ export function PixelGallery() {
             Photos going up soon. Portraits, streets, cars, night shots.
           </p>
         </div>
-      ) : view === 'grid' ? (
-        isDesktopMd ? (
-          <div className="mx-auto mt-12 flex w-full max-w-6xl items-start gap-6 px-6 md:px-12">
-            <div className="flex flex-1 flex-col gap-6">
-              {leftColumnPhotos.map(({ photo, index }) =>
-                renderGridFigure(photo, index),
-              )}
-            </div>
-            <div className="flex flex-1 flex-col gap-6">
-              {rightColumnPhotos.map(({ photo, index }) =>
-                renderGridFigure(photo, index),
-              )}
-            </div>
+      ) : view === 'carousel' ? (
+        <PhotoCarousel
+          photos={pixelPhotos}
+          activeIndex={activeIndex}
+          onActiveIndexChange={setActiveIndex}
+          onOpenPhoto={handleOpenPhoto}
+          reducedMotion={reducedMotion}
+          onImageLoad={scheduleScrollTriggerRefresh}
+        />
+      ) : isDesktopMd ? (
+        <div className="mx-auto mt-12 flex w-full max-w-6xl items-start gap-6 px-6 md:px-12">
+          <div className="flex flex-1 flex-col gap-6">
+            {leftColumnPhotos.map(({ photo, index }) =>
+              renderGridFigure(photo, index),
+            )}
           </div>
-        ) : (
-          <div className="mx-auto mt-12 flex w-full max-w-6xl flex-col gap-6 px-6">
-            {pixelPhotos.map((photo, index) => renderGridFigure(photo, index))}
+          <div className="flex flex-1 flex-col gap-6">
+            {rightColumnPhotos.map(({ photo, index }) =>
+              renderGridFigure(photo, index),
+            )}
           </div>
-        )
+        </div>
       ) : (
-        <div
-          ref={viewportRef}
-          className="mt-12 w-full select-none overflow-hidden"
-        >
-          <div
-            ref={trackRef}
-            className="flex w-max touch-none select-none items-start gap-4 px-6 md:px-12"
-          >
-            {pixelPhotos.map((photo, index) => {
-              const hasMeta = Boolean(photo.specs || photo.date)
-              return (
-                <figure key={photo.id} className="shrink-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      const img = e.currentTarget.querySelector('img')
-                      handleOpenPhoto(index, img)
-                    }}
-                    aria-label={`Open photo ${index + 1}${photo.date ? ` (${photo.date})` : ''}`}
-                    className="group block cursor-pointer select-none overflow-hidden rounded-card border border-line bg-surface"
-                  >
-                    <img
-                      src={photo.src}
-                      alt={
-                        photo.specs
-                          ? `${photo.camera} · ${photo.specs}`
-                          : photo.camera
-                      }
-                      data-flip-id={photo.id}
-                      draggable={false}
-                      width={photo.width ?? undefined}
-                      height={photo.height ?? undefined}
-                      onLoad={scheduleScrollTriggerRefresh}
-                      className={`h-[48vh] max-h-[480px] w-auto ${
-                        reducedMotion
-                          ? ''
-                          : 'transition-transform duration-500 ease-out group-hover:scale-[1.015]'
-                      }`}
-                    />
-                  </button>
-
-                  {hasMeta && (
-                    <figcaption className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-xs text-muted">
-                      {photo.specs && <span>{photo.specs}</span>}
-                      {photo.date && <span>{photo.date}</span>}
-                    </figcaption>
-                  )}
-                </figure>
-              )
-            })}
-          </div>
+        <div className="mx-auto mt-12 flex w-full max-w-6xl flex-col gap-6 px-6">
+          {pixelPhotos.map((photo, index) => renderGridFigure(photo, index))}
         </div>
       )}
 
-      {openPhoto && (
+      {openPhoto && openIndex !== null && (
         <div
           ref={overlayRef}
           role="dialog"
           aria-modal="true"
-          aria-label="Photo"
+          aria-label="Photo lightbox"
+          data-testid="photo-lightbox"
           onClick={(e) => {
             const target = e.target as Node
             if (
@@ -418,9 +405,11 @@ export function PixelGallery() {
             }
             handleClosePhoto()
           }}
-          className="fixed inset-0 z-50 flex flex-col bg-black/90 backdrop-blur-md"
+          className={`fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-md ${
+            isClosing ? 'pointer-events-none' : ''
+          }`}
         >
-          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <div className="flex min-h-0 flex-1 items-center justify-center p-4 sm:p-8">
             <img
               ref={overlayImgRef}
               src={openPhoto.src}
@@ -430,48 +419,68 @@ export function PixelGallery() {
                   : openPhoto.camera
               }
               data-flip-id={openPhoto.id}
-              className="max-h-full max-w-full object-contain"
+              draggable={false}
+              referrerPolicy="no-referrer"
+              className="max-h-full max-w-full select-none [-webkit-user-drag:none] object-contain"
             />
           </div>
 
           <div
             ref={controlsRef}
-            className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-4 px-6 pb-6"
+            className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-4 border-t border-line/70 px-6 py-4"
           >
-            <p className="font-sans text-sm text-muted">{overlayMeta}</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+              <span
+                data-testid="lightbox-counter"
+                className="font-display text-xs tabular-nums text-ink"
+              >
+                {formatPhotoCounter(openIndex, pixelPhotos.length)}
+              </span>
+              {overlayMeta && (
+                <>
+                  <span aria-hidden="true" className="text-line">
+                    /
+                  </span>
+                  <span className="font-sans tabular-nums">{overlayMeta}</span>
+                </>
+              )}
+            </div>
 
             <div className="flex items-center gap-2">
+              {pixelPhotos.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="lightbox-prev"
+                    onClick={() => stepLightbox(-1)}
+                    aria-label="Previous photo in lightbox"
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    <span>Prev</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lightbox-next"
+                    onClick={() => stepLightbox(1)}
+                    aria-label="Next photo in lightbox"
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() =>
-                  setOpenIndex((prev) =>
-                    prev === null
-                      ? null
-                      : (prev - 1 + pixelPhotos.length) % pixelPhotos.length,
-                  )
-                }
-                className="min-h-[44px] cursor-pointer rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
-              >
-                Prev
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setOpenIndex((prev) =>
-                    prev === null ? null : (prev + 1) % pixelPhotos.length,
-                  )
-                }
-                className="min-h-[44px] cursor-pointer rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
-              >
-                Next
-              </button>
-              <button
-                type="button"
+                data-testid="lightbox-close"
                 autoFocus
                 onClick={handleClosePhoto}
-                className="min-h-[44px] cursor-pointer rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                aria-label="Close lightbox"
+                className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
               >
-                Close
+                <X className="h-4 w-4" />
+                <span>Close</span>
               </button>
             </div>
           </div>

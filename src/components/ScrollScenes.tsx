@@ -420,7 +420,7 @@ function CodingSurface({
     <div
       ref={wrapRef}
       data-testid="scene-surface-tech"
-      className="optical-glass optical-glass-interactive relative h-[260px] w-full overflow-hidden rounded-card md:h-[380px]"
+      className="optical-glass optical-glass-interactive relative h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
     >
       <CornerMarks />
       <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
@@ -495,7 +495,7 @@ function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
     <div
       ref={cardRef}
       data-testid="scene-surface-gaming"
-      className="optical-glass optical-glass-interactive relative flex h-[260px] w-full select-none items-center justify-center overflow-hidden rounded-card md:h-[380px]"
+      className="optical-glass optical-glass-interactive relative flex h-[220px] w-full select-none items-center justify-center overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
     >
       <CornerMarks />
       <div
@@ -714,7 +714,7 @@ function MusicSurface({
     <div
       ref={wrapRef}
       data-testid="scene-surface-music"
-      className="optical-glass optical-glass-interactive relative h-[260px] w-full overflow-hidden rounded-card md:h-[380px]"
+      className="optical-glass optical-glass-interactive relative h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
     >
       <CornerMarks />
       <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
@@ -783,7 +783,7 @@ function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
       href="#photos"
       aria-label="Open the photo gallery"
       data-testid="scene-surface-photography"
-      className="optical-glass optical-glass-interactive group relative block h-[260px] w-full overflow-hidden rounded-card md:h-[380px]"
+      className="optical-glass optical-glass-interactive group relative block h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
     >
       <CornerMarks />
       {/* Rule of thirds optical guides */}
@@ -851,11 +851,11 @@ function SceneBody({
   const { palette } = scene
 
   return (
-    <div className="grid w-full grid-cols-1 items-center gap-8 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] md:gap-12 lg:gap-16">
+    <div className="grid w-full grid-cols-1 items-center gap-5 sm:gap-8 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] md:gap-12 lg:gap-16">
       <div className="min-w-0 max-w-md">
         <div
           data-scene-index
-          className="mb-3 flex items-center gap-3 will-change-transform"
+          className="mb-2.5 flex items-center gap-3 will-change-transform sm:mb-3"
         >
           <span className="font-sans text-xs tracking-[0.2em] uppercase tabular-nums text-muted">
             {palette.indexLabel} / 04
@@ -882,8 +882,8 @@ function SceneBody({
         >
           {scene.heading}
         </h2>
-        <div data-scene-copy className="mt-4 max-w-sm space-y-3 will-change-transform">
-          <p className="font-sans text-base leading-relaxed text-muted">
+        <div data-scene-copy className="mt-3 max-w-sm space-y-2.5 will-change-transform sm:mt-4 sm:space-y-3">
+          <p className="font-sans text-sm leading-relaxed text-muted sm:text-[1rem]">
             {scene.copy}
           </p>
           <p className="border-l border-ink/20 pl-3 font-sans text-xs leading-relaxed text-ink/75">
@@ -895,7 +895,7 @@ function SceneBody({
         </div>
         <p
           data-scene-hint
-          className="mt-5 font-sans text-xs tracking-wide text-muted/90 will-change-transform"
+          className="mt-3.5 font-sans text-xs tracking-wide text-muted/90 will-change-transform sm:mt-5"
         >
           {palette.hint}
         </p>
@@ -1250,11 +1250,11 @@ export function ScrollScenes() {
         reducedMotion={false}
       />
 
-      <div className="relative z-10 mx-auto flex h-full w-full max-w-6xl items-center px-6 md:px-12">
+      <div className="relative z-10 mx-auto flex h-full w-full max-w-6xl flex-col px-6 pt-16 pb-4 md:px-12 md:pt-20 md:pb-6">
         <div
           role="tablist"
           aria-label="Scenes"
-          className="absolute left-6 top-16 z-20 flex items-center gap-4 md:left-12 md:top-20 md:gap-6"
+          className="relative z-20 flex shrink-0 items-center gap-4 pb-3 md:gap-6 md:pb-4"
         >
           {SCENES.map((scene, index) => {
             const isActive = index === activeIndex
@@ -1266,7 +1266,7 @@ export function ScrollScenes() {
                 aria-selected={isActive}
                 aria-label={`Jump to ${scene.heading} scene`}
                 onClick={() => scrollToScene(index)}
-                className={`group relative flex cursor-pointer items-center gap-2 py-1.5 font-sans text-xs tracking-wide transition-colors duration-200 ${
+                className={`group relative flex min-h-[40px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap py-1.5 font-sans text-xs tracking-wide transition-colors duration-200 ${
                   isActive ? 'text-ink' : 'text-muted/65 hover:text-ink'
                 }`}
               >
@@ -1276,7 +1276,7 @@ export function ScrollScenes() {
                 <span className="hidden sm:inline">{scene.heading}</span>
                 <span
                   aria-hidden="true"
-                  className={`absolute inset-x-0 bottom-0 h-px transition-all duration-200 ${
+                  className={`absolute inset-x-0 bottom-1 h-px transition-all duration-200 ${
                     isActive
                       ? 'scale-x-100 bg-accent opacity-100'
                       : 'scale-x-0 bg-ink/40 opacity-0 group-hover:scale-x-100 group-hover:opacity-60'
@@ -1287,7 +1287,7 @@ export function ScrollScenes() {
           })}
         </div>
 
-        <div className="relative h-full w-full">
+        <div className="relative min-h-0 flex-1 w-full">
           {SCENES.map((scene, index) => (
             <div
               key={scene.id}
