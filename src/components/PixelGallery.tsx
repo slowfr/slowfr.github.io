@@ -171,7 +171,6 @@ export function PixelGallery() {
     )
   }, [openIndex, isClosing, reducedMotion])
 
-  // Pause/restore Lenis & keyboard navigation while lightbox is actively open
   useEffect(() => {
     if (openIndex === null || isClosing) return
 
@@ -200,7 +199,6 @@ export function PixelGallery() {
     }
   }, [openIndex, isClosing, handleClosePhoto, stepLightbox])
 
-  // Flip open animation (runs strictly on fixed-layer overlay elements, never mutating grid DOM)
   useGSAP(
     () => {
       const wasClosed = prevOpenIndexRef.current === null
@@ -250,7 +248,7 @@ export function PixelGallery() {
             handleOpenPhoto(index, img)
           }}
           aria-label={`Open photo ${index + 1}${photo.date ? ` (${photo.date})` : ''}`}
-          className="group block w-full cursor-zoom-in select-none overflow-hidden rounded-card border border-line bg-surface"
+          className="group block w-full cursor-zoom-in select-none overflow-hidden rounded-[3px] border border-ink/12 bg-obsidian"
         >
           {isBroken ? (
             <div className="flex aspect-[4/3] w-full select-none flex-col items-center justify-center gap-1 px-4 text-center">
@@ -279,8 +277,16 @@ export function PixelGallery() {
         </button>
 
         {hasMeta && (
-          <figcaption className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 font-sans text-xs tabular-nums text-muted">
+          <figcaption className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-sans text-xs tabular-nums text-muted">
+            <span className="font-display text-[11px] text-accent">
+              {String(index + 1).padStart(2, '0')}
+            </span>
             {photo.specs && <span>{photo.specs}</span>}
+            {photo.specs && photo.date && (
+              <span aria-hidden="true" className="text-ink/25">
+                ·
+              </span>
+            )}
             {photo.date && <span>{photo.date}</span>}
           </figcaption>
         )}
@@ -307,12 +313,12 @@ export function PixelGallery() {
       id="photos"
       className="scroll-mt-14 border-t border-line bg-base py-16 md:py-24"
     >
-      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-end justify-between gap-6 px-6 md:px-12">
+      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-end justify-between gap-6 border-b border-ink/10 px-6 pb-8 md:px-12">
         <div>
-          <h2 className="font-display text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.9] tracking-tight text-ink">
+          <h2 className="font-display text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.88] tracking-tight text-ink">
             photos
           </h2>
-          <p className="mt-3 font-sans text-[1rem] text-muted">
+          <p className="mt-3 font-sans text-sm text-muted sm:text-[1rem]">
             Shot on a Pixel 7 Pro.
           </p>
         </div>
@@ -323,10 +329,10 @@ export function PixelGallery() {
               type="button"
               onClick={() => setView('carousel')}
               aria-pressed={view === 'carousel'}
-              className={`min-h-[44px] shrink-0 whitespace-nowrap cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
+              className={`min-h-[42px] shrink-0 cursor-pointer whitespace-nowrap rounded-[3px] border px-4 font-sans text-xs font-medium tracking-wide transition-colors duration-150 ${
                 view === 'carousel'
-                  ? 'border-accent text-accent'
-                  : 'border-line text-muted hover:text-ink'
+                  ? 'border-accent/80 bg-accent/12 text-ink'
+                  : 'border-ink/15 bg-obsidian/55 text-muted hover:border-ink/30 hover:text-ink'
               }`}
             >
               Carousel
@@ -335,10 +341,10 @@ export function PixelGallery() {
               type="button"
               onClick={() => setView('grid')}
               aria-pressed={view === 'grid'}
-              className={`min-h-[44px] shrink-0 whitespace-nowrap cursor-pointer rounded-card border bg-surface px-4 font-sans text-sm transition-colors duration-150 ${
+              className={`min-h-[42px] shrink-0 cursor-pointer whitespace-nowrap rounded-[3px] border px-4 font-sans text-xs font-medium tracking-wide transition-colors duration-150 ${
                 view === 'grid'
-                  ? 'border-accent text-accent'
-                  : 'border-line text-muted hover:text-ink'
+                  ? 'border-accent/80 bg-accent/12 text-ink'
+                  : 'border-ink/15 bg-obsidian/55 text-muted hover:border-ink/30 hover:text-ink'
               }`}
             >
               Grid
@@ -363,20 +369,20 @@ export function PixelGallery() {
           onImageLoad={scheduleScrollTriggerRefresh}
         />
       ) : isDesktopMd ? (
-        <div className="mx-auto mt-12 flex w-full max-w-6xl items-start gap-6 px-6 md:px-12">
-          <div className="flex flex-1 flex-col gap-6">
+        <div className="mx-auto mt-10 flex w-full max-w-6xl items-start gap-7 px-6 md:px-12">
+          <div className="flex flex-1 flex-col gap-7">
             {leftColumnPhotos.map(({ photo, index }) =>
               renderGridFigure(photo, index),
             )}
           </div>
-          <div className="flex flex-1 flex-col gap-6">
+          <div className="flex flex-1 flex-col gap-7">
             {rightColumnPhotos.map(({ photo, index }) =>
               renderGridFigure(photo, index),
             )}
           </div>
         </div>
       ) : (
-        <div className="mx-auto mt-12 flex w-full max-w-6xl flex-col gap-6 px-6">
+        <div className="mx-auto mt-10 flex w-full max-w-6xl flex-col gap-7 px-6">
           {pixelPhotos.map((photo, index) => renderGridFigure(photo, index))}
         </div>
       )}
@@ -398,7 +404,7 @@ export function PixelGallery() {
             }
             handleClosePhoto()
           }}
-          className={`fixed inset-0 z-50 flex flex-col bg-black/92 backdrop-blur-md ${
+          className={`fixed inset-0 z-50 flex flex-col bg-black/94 backdrop-blur-md ${
             isClosing ? 'pointer-events-none' : ''
           }`}
         >
@@ -431,7 +437,7 @@ export function PixelGallery() {
               </span>
               {overlayMeta && (
                 <>
-                  <span aria-hidden="true" className="text-line">
+                  <span aria-hidden="true" className="text-accent">
                     /
                   </span>
                   <span className="font-sans tabular-nums">{overlayMeta}</span>
@@ -447,7 +453,7 @@ export function PixelGallery() {
                     data-testid="lightbox-prev"
                     onClick={() => stepLightbox(-1)}
                     aria-label="Previous photo in lightbox"
-                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-ink/15 bg-obsidian/70 px-4 font-sans text-xs font-medium text-ink transition-colors duration-150 hover:border-accent/60 hover:text-accent"
                   >
                     <ChevronLeft className="h-4 w-4" />
                     <span>Prev</span>
@@ -457,7 +463,7 @@ export function PixelGallery() {
                     data-testid="lightbox-next"
                     onClick={() => stepLightbox(1)}
                     aria-label="Next photo in lightbox"
-                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-ink/15 bg-obsidian/70 px-4 font-sans text-xs font-medium text-ink transition-colors duration-150 hover:border-accent/60 hover:text-accent"
                   >
                     <span>Next</span>
                     <ChevronRight className="h-4 w-4" />
@@ -470,7 +476,7 @@ export function PixelGallery() {
                 autoFocus
                 onClick={handleClosePhoto}
                 aria-label="Close lightbox"
-                className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-card border border-line bg-surface px-4 font-sans text-sm text-ink transition-colors duration-150 hover:text-accent"
+                className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-ink/15 bg-obsidian/70 px-4 font-sans text-xs font-medium text-ink transition-colors duration-150 hover:border-accent/60 hover:text-accent"
               >
                 <X className="h-4 w-4" />
                 <span>Close</span>

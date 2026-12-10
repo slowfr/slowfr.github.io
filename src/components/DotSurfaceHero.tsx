@@ -8,7 +8,6 @@ import {
   computeMaxCornerDistance,
   computeRippleImpulse,
   HERO_CANVAS_CONFIG,
-  mixRgb,
   projectPoint,
   type HeroRipple,
 } from '../utils/canvasMath'
@@ -39,8 +38,10 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
   const titleWrapRef = useRef<HTMLDivElement>(null)
   const nameZeroRef = useRef<HTMLSpanElement>(null)
   const nameOneRef = useRef<HTMLSpanElement>(null)
-  const copyRef = useRef<HTMLParagraphElement>(null)
+  const ruleRef = useRef<HTMLDivElement>(null)
+  const copyRef = useRef<HTMLDivElement>(null)
   const ctaRef = useRef<HTMLDivElement>(null)
+  const dockWrapRef = useRef<HTMLDivElement>(null)
   const weatherWrapRef = useRef<HTMLDivElement>(null)
 
   const activeNameRef = useRef<0 | 1>(0)
@@ -80,6 +81,10 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
 
     let width = 0
     let height = 0
+    let rectLeft = 0
+    let rectTop = 0
+    let rectWidth = 1
+    let rectHeight = 1
     let spacing = 32
     let cols = 0
     let rows = 0
@@ -87,23 +92,44 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     let restYs: Float32Array = new Float32Array(0)
     let worldXs: Float32Array = new Float32Array(0)
     let worldYs: Float32Array = new Float32Array(0)
+    let ambientBands: Uint8Array = new Uint8Array(0)
 
     let rotX = 0
     let rotY = 0
     let targetRotX = 0
     let targetRotY = 0
     let pointerActive = false
+    let pointerBlend = 0
     let pointerX = 0
     let pointerY = 0
+    let targetPointerX = 0
+    let targetPointerY = 0
+    let lastClientX = 0
+    let lastClientY = 0
+    let hasClientPointer = false
 
     const ripples: HeroRipple[] = []
     let rafId = 0
     let lastTime = performance.now()
 
-    const rebuildGrid = () => {
+    const ambientBuckets: [number[], number[], number[], number[]] = [[], [], [], []]
+    const activeXs: number[] = []
+    const activeYs: number[] = []
+    const activeRs: number[] = []
+    const activeColors: string[] = []
+
+    const syncCanvasRect = () => {
       const rect = canvas.getBoundingClientRect()
-      width = Math.max(1, Math.round(rect.width))
-      height = Math.max(1, Math.round(rect.height))
+      rectLeft = rect.left
+      rectTop = rect.top
+      rectWidth = Math.max(1, rect.width)
+      rectHeight = Math.max(1, rect.height)
+    }
+
+    const rebuildGrid = () => {
+      syncCanvasRect()
+      width = Math.max(1, Math.round(rectWidth))
+      height = Math.max(1, Math.round(rectHeight))
 
       const dpr = Math.min(HERO_CANVAS_CONFIG.MAX_DPR, window.devicePixelRatio || 1)
       canvas.width = Math.round(width * dpr)
@@ -119,9 +145,14 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       restYs = new Float32Array(total)
       worldXs = new Float32Array(total)
       worldYs = new Float32Array(total)
+      ambientBands = new Uint8Array(total)
 
       const cx = width / 2
       const cy = height / 2
+      const invW = 1 / Math.max(1, width)
+      const invH = 1 / Math.max(1, height)
+      const invCx = 1 / Math.max(1, cx)
+      const invCy = 1 / Math.max(1, cy)
       const baseScale = HERO_CANVAS_CONFIG.FOCAL / HERO_CANVAS_CONFIG.CAM_Z
 
       let idx = 0
@@ -129,21 +160,65 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         const wy = (r - (rows - 1) / 2) * spacing
         for (let c = 0; c < cols; c += 1) {
           const wx = (c - (cols - 1) / 2) * spacing
+          const rx = cx + wx * baseScale
+          const ry = cy + wy * baseScale
           worldXs[idx] = wx
           worldYs[idx] = wy
-          restXs[idx] = cx + wx * baseScale
-          restYs[idx] = cy + wy * baseScale
+          restXs[idx] = rx
+          restYs[idx] = ry
+
+          const nx = rx * invW
+          const ny = ry * invH
+          const rightSweep = nx * 0.78 + (1 - Math.min(1, Math.abs(ny - 0.36))) * 0.22
+          const edge = Math.hypot((rx - cx) * invCx, (ry - cy) * invCy)
+
+          if (edge > 0.94 && rightSweep < 0.52) {
+            ambientBands[idx] = 0
+          } else if (rightSweep < 0.54) {
+            ambientBands[idx] = 1
+          } else if (rightSweep < 0.76) {
+            ambientBands[idx] = 2
+          } else {
+            ambientBands[idx] = 3
+          }
+
           idx += 1
         }
       }
     }
 
+    const drawDotBatch = (dots: number[], fillStyle: string) => {
+      if (dots.length === 0) return
+      ctx.fillStyle = fillStyle
+      ctx.beginPath()
+      for (let i = 0; i < dots.length; i += 3) {
+        const x = dots[i]
+        const y = dots[i + 1]
+        const r = dots[i + 2]
+        ctx.moveTo(x + r, y)
+        ctx.arc(x, y, r, 0, HERO_CANVAS_CONFIG.TAU)
+      }
+      ctx.fill()
+    }
+
     const drawFrame = (dt: number) => {
       ctx.clearRect(0, 0, width, height)
 
-      const ease = 1 - Math.exp(-dt * HERO_CANVAS_CONFIG.ROT_EASE_RATE)
-      rotX += (targetRotX - rotX) * ease
-      rotY += (targetRotY - rotY) * ease
+      if (dt > 0) {
+        const rotEase = 1 - Math.exp(-dt * HERO_CANVAS_CONFIG.ROT_EASE_RATE)
+        rotX += (targetRotX - rotX) * rotEase
+        rotY += (targetRotY - rotY) * rotEase
+
+        const pointerEase = 1 - Math.exp(-dt * 28)
+        pointerX += (targetPointerX - pointerX) * pointerEase
+        pointerY += (targetPointerY - pointerY) * pointerEase
+
+        const blendTarget = pointerActive ? 1 : 0
+        const blendEase = 1 - Math.exp(-dt * (pointerActive ? 22 : 14))
+        pointerBlend += (blendTarget - pointerBlend) * blendEase
+      } else if (!pointerActive && pointerBlend < 0.01) {
+        pointerBlend = 0
+      }
 
       for (let i = ripples.length - 1; i >= 0; i -= 1) {
         const ripple = ripples[i]
@@ -163,12 +238,23 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       const cx = width / 2
       const cy = height / 2
       const liftRadius = computeLiftRadius(width, height)
+      const liftRadiusSq = liftRadius * liftRadius
+      const invLiftRadius = 1 / liftRadius
+      const hasPointerGlow = pointerBlend > 0.005
+      const hasRipples = ripples.length > 0
 
       const restRgb = HERO_CANVAS_CONFIG.REST_RGB
-      ctx.fillStyle = `rgb(${restRgb[0]}, ${restRgb[1]}, ${restRgb[2]})`
-      ctx.beginPath()
+      const inkRgb = HERO_CANVAS_CONFIG.INK_RGB
+      const accentRgb = HERO_CANVAS_CONFIG.ACCENT_RGB
 
-      const activeDots: { x: number; y: number; r: number; color: [number, number, number] }[] = []
+      ambientBuckets[0].length = 0
+      ambientBuckets[1].length = 0
+      ambientBuckets[2].length = 0
+      ambientBuckets[3].length = 0
+      activeXs.length = 0
+      activeYs.length = 0
+      activeRs.length = 0
+      activeColors.length = 0
 
       const count = worldXs.length
       for (let i = 0; i < count; i += 1) {
@@ -177,17 +263,18 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
 
         let lift = 0
         let liftFactor = 0
-        if (pointerActive) {
-          const dist = Math.hypot(rx - pointerX, ry - pointerY)
-          if (dist < liftRadius) {
-            const falloff = 1 - dist / liftRadius
-            liftFactor = falloff * falloff
+        if (hasPointerGlow) {
+          const dx = rx - pointerX
+          const dy = ry - pointerY
+          const distSq = dx * dx + dy * dy
+          if (distSq < liftRadiusSq) {
+            const falloff = 1 - Math.sqrt(distSq) * invLiftRadius
+            liftFactor = falloff * falloff * pointerBlend
             lift = HERO_CANVAS_CONFIG.MAX_POINTER_LIFT * liftFactor
           }
         }
 
-        const impulse =
-          ripples.length > 0 ? computeRippleImpulse(rx, ry, ripples) : 0
+        const impulse = hasRipples ? computeRippleImpulse(rx, ry, ripples) : 0
         const z =
           lift +
           Math.min(
@@ -220,31 +307,43 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         const rippleMix = Math.min(1, impulse * 0.95)
 
         if (liftFactor < 0.01 && rippleMix <= 0.01) {
-          ctx.moveTo(point.x + dotRadius, point.y)
-          ctx.arc(point.x, point.y, dotRadius, 0, HERO_CANVAS_CONFIG.TAU)
+          ambientBuckets[ambientBands[i]].push(point.x, point.y, dotRadius)
           continue
         }
 
-        const baseColor = mixRgb(
-          restRgb,
-          HERO_CANVAS_CONFIG.INK_RGB,
-          Math.min(1, liftFactor * 0.9),
-        )
-        const finalColor =
-          rippleMix > 0.01
-            ? mixRgb(baseColor, HERO_CANVAS_CONFIG.ACCENT_RGB, rippleMix)
-            : baseColor
+        const liftT = Math.min(1, liftFactor * 0.92)
+        let r = restRgb[0] + (inkRgb[0] - restRgb[0]) * liftT
+        let g = restRgb[1] + (inkRgb[1] - restRgb[1]) * liftT
+        let b = restRgb[2] + (inkRgb[2] - restRgb[2]) * liftT
 
-        activeDots.push({ x: point.x, y: point.y, r: dotRadius, color: finalColor })
+        const crimsonSkirt = Math.sin(Math.min(1, liftFactor) * Math.PI) * 0.44
+        if (crimsonSkirt > 0.02) {
+          r += (accentRgb[0] - r) * crimsonSkirt
+          g += (accentRgb[1] - g) * crimsonSkirt
+          b += (accentRgb[2] - b) * crimsonSkirt
+        }
+
+        if (rippleMix > 0.01) {
+          r += (accentRgb[0] - r) * rippleMix
+          g += (accentRgb[1] - g) * rippleMix
+          b += (accentRgb[2] - b) * rippleMix
+        }
+
+        activeXs.push(point.x)
+        activeYs.push(point.y)
+        activeRs.push(dotRadius)
+        activeColors.push(`rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`)
       }
 
-      ctx.fill()
+      drawDotBatch(ambientBuckets[0], 'rgb(27, 27, 31)')
+      drawDotBatch(ambientBuckets[1], `rgb(${restRgb[0]}, ${restRgb[1]}, ${restRgb[2]})`)
+      drawDotBatch(ambientBuckets[2], 'rgb(50, 34, 38)')
+      drawDotBatch(ambientBuckets[3], 'rgb(62, 32, 37)')
 
-      for (let i = 0; i < activeDots.length; i += 1) {
-        const dot = activeDots[i]
-        ctx.fillStyle = `rgb(${dot.color[0]}, ${dot.color[1]}, ${dot.color[2]})`
+      for (let i = 0; i < activeXs.length; i += 1) {
+        ctx.fillStyle = activeColors[i]
         ctx.beginPath()
-        ctx.arc(dot.x, dot.y, dot.r, 0, HERO_CANVAS_CONFIG.TAU)
+        ctx.arc(activeXs[i], activeYs[i], activeRs[i], 0, HERO_CANVAS_CONFIG.TAU)
         ctx.fill()
       }
     }
@@ -267,10 +366,18 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     })
     observer.observe(canvas)
 
-    const isSettled = () =>
-      ripples.length === 0 &&
-      Math.abs(targetRotX - rotX) < 1e-4 &&
-      Math.abs(targetRotY - rotY) < 1e-4
+    const isSettled = () => {
+      const targetBlend = pointerActive ? 1 : 0
+      return (
+        ripples.length === 0 &&
+        Math.abs(targetRotX - rotX) < 1e-4 &&
+        Math.abs(targetRotY - rotY) < 1e-4 &&
+        Math.abs(targetBlend - pointerBlend) < 1e-3 &&
+        (!pointerActive ||
+          (Math.abs(targetPointerX - pointerX) < 0.1 &&
+            Math.abs(targetPointerY - pointerY) < 0.1))
+      )
+    }
 
     const loop = (nowTime: number) => {
       const rawDt = (nowTime - lastTime) / 1000
@@ -280,6 +387,11 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       if (isSettled()) {
         rotX = targetRotX
         rotY = targetRotY
+        pointerBlend = pointerActive ? 1 : 0
+        if (pointerActive) {
+          pointerX = targetPointerX
+          pointerY = targetPointerY
+        }
         drawFrame(0)
         rafId = 0
         return
@@ -293,34 +405,43 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       rafId = window.requestAnimationFrame(loop)
     }
 
-    const onPointerMove = (event: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
-      const localX = event.clientX - rect.left
-      const localY = event.clientY - rect.top
+    const updatePointerFromClient = (clientX: number, clientY: number, snapOnEnter: boolean) => {
+      if (rectWidth <= 0 || rectHeight <= 0) return
+      const localX = clientX - rectLeft
+      const localY = clientY - rectTop
+      if (snapOnEnter && !pointerActive && pointerBlend < 0.02) {
+        pointerX = localX
+        pointerY = localY
+      }
       pointerActive = true
-      pointerX = localX
-      pointerY = localY
-      targetRotY = ((localX / rect.width) * 2 - 1) * 0.12
-      targetRotX = -((localY / rect.height) * 2 - 1) * 0.1
-      drawFrame(0)
+      targetPointerX = localX
+      targetPointerY = localY
+      targetRotY = ((localX / rectWidth) * 2 - 1) * 0.12
+      targetRotX = -((localY / rectHeight) * 2 - 1) * 0.1
       ensureRunning()
+    }
+
+    const onPointerMove = (event: PointerEvent) => {
+      hasClientPointer = true
+      lastClientX = event.clientX
+      lastClientY = event.clientY
+      updatePointerFromClient(event.clientX, event.clientY, true)
     }
 
     const onPointerLeave = () => {
       pointerActive = false
+      hasClientPointer = false
       targetRotX = 0
       targetRotY = 0
-      drawFrame(0)
       ensureRunning()
     }
 
     const onPointerDown = (event: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
-      const localX = event.clientX - rect.left
-      const localY = event.clientY - rect.top
-      const maxDist = computeMaxCornerDistance(localX, localY, rect.width, rect.height)
+      syncCanvasRect()
+      if (rectWidth <= 0 || rectHeight <= 0) return
+      const localX = event.clientX - rectLeft
+      const localY = event.clientY - rectTop
+      const maxDist = computeMaxCornerDistance(localX, localY, rectWidth, rectHeight)
       ripples.push({ x: localX, y: localY, age: 0, maxDist })
       if (ripples.length > HERO_CANVAS_CONFIG.MAX_RIPPLES) {
         ripples.shift()
@@ -328,9 +449,19 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       ensureRunning()
     }
 
+    const onScroll = () => {
+      syncCanvasRect()
+      if (pointerActive && hasClientPointer) {
+        updatePointerFromClient(lastClientX, lastClientY, false)
+      }
+    }
+
     root.addEventListener('pointermove', onPointerMove)
     root.addEventListener('pointerleave', onPointerLeave)
+    root.addEventListener('pointercancel', onPointerLeave)
     root.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('blur', onPointerLeave)
 
     drawFrame(0)
 
@@ -341,7 +472,10 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       observer.disconnect()
       root.removeEventListener('pointermove', onPointerMove)
       root.removeEventListener('pointerleave', onPointerLeave)
+      root.removeEventListener('pointercancel', onPointerLeave)
       root.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('blur', onPointerLeave)
     }
   }, [reducedMotion])
 
@@ -350,14 +484,17 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     () => {
       const canvas = canvasRef.current
       const titleWrap = titleWrapRef.current
+      const rule = ruleRef.current
       const copy = copyRef.current
       const cta = ctaRef.current
+      const dockWrap = dockWrapRef.current
       const weatherWrap = weatherWrapRef.current
 
       if (!shouldRevealHero) {
-        gsap.set([canvas, copy, cta, weatherWrap].filter(Boolean), {
-          autoAlpha: 0,
-        })
+        gsap.set(
+          [canvas, rule, copy, cta, dockWrap, weatherWrap].filter(Boolean),
+          { autoAlpha: 0 },
+        )
         if (titleWrap) {
           gsap.set(titleWrap, { autoAlpha: 1, y: 0 })
         }
@@ -365,9 +502,12 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       }
 
       if (reducedMotion) {
-        gsap.set([canvas, titleWrap, copy, cta, weatherWrap].filter(Boolean), {
-          clearProps: 'opacity,visibility,transform',
-        })
+        gsap.set(
+          [canvas, titleWrap, rule, copy, cta, dockWrap, weatherWrap].filter(
+            Boolean,
+          ),
+          { clearProps: 'opacity,visibility,transform' },
+        )
         return
       }
 
@@ -392,25 +532,25 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
           )
         }
       }
+      if (rule) {
+        tl.fromTo(
+          rule,
+          { autoAlpha: 0, scaleX: 0 },
+          {
+            autoAlpha: 1,
+            scaleX: 1,
+            duration: 0.65,
+            clearProps: 'transform',
+          },
+          0.18,
+        )
+      }
       if (copy) {
         tl.fromTo(
           copy,
           { autoAlpha: 0, y: 12 },
           { autoAlpha: 1, y: 0, duration: 0.56 },
-          0.27,
-        )
-      }
-      if (weatherWrap) {
-        tl.fromTo(
-          weatherWrap,
-          { autoAlpha: 0, y: 14 },
-          {
-            autoAlpha: 1,
-            y: 0,
-            duration: 0.68,
-            clearProps: 'transform',
-          },
-          0.32,
+          0.24,
         )
       }
       if (cta) {
@@ -423,7 +563,33 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
             duration: 0.5,
             clearProps: 'transform',
           },
-          0.38,
+          0.3,
+        )
+      }
+      if (dockWrap) {
+        tl.fromTo(
+          dockWrap,
+          { autoAlpha: 0, y: 10 },
+          {
+            autoAlpha: 1,
+            y: 0,
+            duration: 0.52,
+            clearProps: 'transform',
+          },
+          0.35,
+        )
+      }
+      if (weatherWrap) {
+        tl.fromTo(
+          weatherWrap,
+          { autoAlpha: 0, y: 14 },
+          {
+            autoAlpha: 1,
+            y: 0,
+            duration: 0.68,
+            clearProps: 'transform',
+          },
+          0.28,
         )
       }
     },
@@ -486,9 +652,14 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       let cancelled = false
       let split0: SplitText | null = null
       let split1: SplitText | null = null
+      let resizeObserver: ResizeObserver | null = null
       let onResize: (() => void) | null = null
+      let onScroll: (() => void) | null = null
       let onPointerMove: ((e: PointerEvent) => void) | null = null
       let onPointerLeave: (() => void) | null = null
+      let pointerInside = false
+      let lastClientX = 0
+      let lastClientY = 0
 
       const resetMovers = () => {
         for (const group of moversRef.current) {
@@ -500,14 +671,37 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       }
 
       const measure = () => {
+        const scrollX = window.scrollX
+        const scrollY = window.scrollY
         for (const group of moversRef.current) {
           for (const mover of group) {
             const rect = mover.el.getBoundingClientRect()
-            mover.cx = rect.left + rect.width / 2
-            mover.cy = rect.top + rect.height / 2
+            const currentYOffset = Number(gsap.getProperty(mover.el, 'y')) || 0
+            mover.cx = rect.left + scrollX + rect.width / 2
+            mover.cy = rect.top + scrollY - currentYOffset + rect.height / 2
             mover.cw = Math.max(1, rect.width)
             mover.ch = Math.max(1, rect.height)
           }
+        }
+      }
+
+      const applyRepulsion = (clientX: number, clientY: number) => {
+        if (introPhaseRef.current !== 'done') return
+        const pointerDocX = clientX + window.scrollX
+        const pointerDocY = clientY + window.scrollY
+        const activeGroup = moversRef.current[activeNameRef.current]
+        for (const mover of activeGroup) {
+          const dx = pointerDocX - mover.cx
+          const dy = pointerDocY - mover.cy
+          if (Math.abs(dx) > mover.cw * 0.65 || Math.abs(dy) > mover.ch * 0.55) {
+            mover.yTo(0)
+            mover.wghtTo(300)
+            continue
+          }
+          const strength =
+            1 - Math.min(1, Math.hypot(dx, dy) / (mover.cw * 0.9))
+          mover.yTo(-24 * strength)
+          mover.wghtTo(300 + 600 * strength)
         }
       }
 
@@ -524,8 +718,8 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
             const rect = el.getBoundingClientRect()
             return {
               el,
-              cx: rect.left + rect.width / 2,
-              cy: rect.top + rect.height / 2,
+              cx: rect.left + window.scrollX + rect.width / 2,
+              cy: rect.top + window.scrollY + rect.height / 2,
               cw: Math.max(1, rect.width),
               ch: Math.max(1, rect.height),
               yTo: gsap.quickTo(el, 'y', { duration: 0.22, ease: 'power3.out' }),
@@ -545,33 +739,37 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         if (reducedMotion) return
 
         onResize = () => measure()
-        onPointerMove = (event: PointerEvent) => {
-          if (introPhaseRef.current !== 'done') return
-          const activeGroup = moversRef.current[activeNameRef.current]
-          for (const mover of activeGroup) {
-            const dx = event.clientX - mover.cx
-            const dy = event.clientY - mover.cy
-            if (Math.abs(dx) > mover.cw * 0.65 || Math.abs(dy) > mover.ch * 0.55) {
-              mover.yTo(0)
-              mover.wghtTo(300)
-              continue
-            }
-            const strength =
-              1 - Math.min(1, Math.hypot(dx, dy) / (mover.cw * 0.9))
-            mover.yTo(-24 * strength)
-            mover.wghtTo(300 + 600 * strength)
+        onScroll = () => {
+          if (pointerInside) {
+            applyRepulsion(lastClientX, lastClientY)
           }
         }
-        onPointerLeave = () => resetMovers()
+        onPointerMove = (event: PointerEvent) => {
+          pointerInside = true
+          lastClientX = event.clientX
+          lastClientY = event.clientY
+          applyRepulsion(event.clientX, event.clientY)
+        }
+        onPointerLeave = () => {
+          pointerInside = false
+          resetMovers()
+        }
 
+        if (typeof ResizeObserver !== 'undefined') {
+          resizeObserver = new ResizeObserver(() => measure())
+          resizeObserver.observe(root)
+        }
         window.addEventListener('resize', onResize)
+        window.addEventListener('scroll', onScroll, { passive: true })
         root.addEventListener('pointermove', onPointerMove)
         root.addEventListener('pointerleave', onPointerLeave)
       })
 
       return () => {
         cancelled = true
+        resizeObserver?.disconnect()
         if (onResize) window.removeEventListener('resize', onResize)
+        if (onScroll) window.removeEventListener('scroll', onScroll)
         if (onPointerMove) root.removeEventListener('pointermove', onPointerMove)
         if (onPointerLeave) root.removeEventListener('pointerleave', onPointerLeave)
         moversRef.current = [[], []]
@@ -630,96 +828,116 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
       >
+        <div className="editorial-crimson-atmosphere pointer-events-none absolute inset-0" />
         <canvas
           ref={canvasRef}
           data-testid="hero-dot-canvas"
           aria-hidden="true"
-          className="pointer-events-none h-full w-full"
+          className="pointer-events-none relative z-[1] h-full w-full"
         />
+        <div className="editorial-vignette pointer-events-none absolute inset-0 z-[2]" />
+        <div className="editorial-grain pointer-events-none absolute inset-0 z-[3]" />
       </div>
 
-      <div className="relative z-10 mx-auto grid w-full max-w-6xl grid-cols-1 items-center gap-12 px-6 pt-20 pb-16 md:px-12 md:py-24 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] lg:gap-10">
-        <div className="min-w-0">
-          <div ref={titleWrapRef}>
-            <h1 className="m-0">
-              <button
-                type="button"
-                onClick={handleToggleName}
-                aria-label={
-                  activeName === 0
-                    ? 'vix2powered, switch to slowframes'
-                    : 'slowframes, switch to vix2powered'
-                }
-                className="grid cursor-pointer select-none text-left font-display text-[clamp(1.875rem,9.2vw,4.5rem)] leading-[0.9] tracking-tight text-ink lg:text-[clamp(3.25rem,4.9vw,6.25rem)]"
-              >
-                <span
-                  ref={nameZeroRef}
-                  data-hero-wordmark
-                  aria-hidden={activeName !== 0}
-                  className={`col-start-1 row-start-1 whitespace-nowrap ${
-                    introPhase !== 'done' ? 'opacity-0' : ''
-                  }`}
-                >
-                  vix2powered
-                </span>
-                <span
-                  ref={nameOneRef}
-                  aria-hidden={activeName !== 1}
-                  className="col-start-1 row-start-1 whitespace-nowrap opacity-0"
-                >
-                  slowframes
-                </span>
-              </button>
-            </h1>
-          </div>
-
-          <div ref={copyRef} className="mt-6 max-w-md space-y-2.5">
-            <p className="font-sans text-[1rem] leading-relaxed text-ink/90">
-              tech, gaming, music, photography
-            </p>
-            <p className="font-sans text-sm leading-relaxed text-muted">
-              I build PCs, always messing around with AI to make cool stuff, and barely ever leave
-              the house. Mostly online, playing games, or stepping out only when something
-              looks worth taking a photo of.
-            </p>
-          </div>
-
-          <div ref={ctaRef} className="mt-8 flex flex-wrap items-center gap-3">
-            <a
-              href="#photos"
-              className="inline-flex min-h-12 items-center justify-center rounded-card bg-ink px-6 font-sans text-sm font-medium text-base transition-colors duration-150 hover:bg-accent hover:text-ink"
+      <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pt-20 pb-10 md:px-12 md:pt-24 md:pb-14">
+        <div ref={titleWrapRef} className="min-w-0">
+          <h1 className="m-0">
+            <button
+              type="button"
+              onClick={handleToggleName}
+              aria-label={
+                activeName === 0
+                  ? 'vix2powered, switch to slowframes'
+                  : 'slowframes, switch to vix2powered'
+              }
+              className="grid cursor-pointer select-none text-left font-display text-[clamp(2.35rem,11.8vw,4.75rem)] leading-[0.86] tracking-tight text-ink lg:text-[clamp(4.75rem,9.4vw,9.25rem)]"
             >
-              Photos
-            </a>
-
-            {spotifyHref ? (
-              <a
-                href={spotifyHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="optical-glass optical-glass-interactive inline-flex min-h-12 items-center justify-center rounded-card px-6 font-sans text-sm font-medium text-ink"
+              <span
+                ref={nameZeroRef}
+                data-hero-wordmark
+                aria-hidden={activeName !== 0}
+                className={`col-start-1 row-start-1 whitespace-nowrap drop-shadow-[0_0_32px_rgba(215,25,33,0.16)] ${
+                  introPhase !== 'done' ? 'opacity-0' : ''
+                }`}
               >
-                Spotify playlist
-              </a>
-            ) : (
-              <button
-                type="button"
-                disabled
-                className="optical-glass inline-flex min-h-12 cursor-not-allowed items-center justify-center rounded-card px-6 font-sans text-sm font-medium text-muted"
+                vix2powered
+              </span>
+              <span
+                ref={nameOneRef}
+                aria-hidden={activeName !== 1}
+                className="col-start-1 row-start-1 whitespace-nowrap opacity-0 drop-shadow-[0_0_32px_rgba(215,25,33,0.16)]"
               >
-                Spotify playlist
-              </button>
-            )}
-          </div>
+                slowframes
+              </span>
+            </button>
+          </h1>
         </div>
 
-        <div ref={weatherWrapRef} className="flex min-w-0 flex-col items-center gap-4">
-          <SocialGlassDock />
-          <div className="w-full">
-            <ConstantaWeather />
+        <div
+          ref={ruleRef}
+          aria-hidden="true"
+          className="relative mt-5 mb-6 h-px w-full origin-left bg-gradient-to-r from-ink/25 via-ink/10 to-transparent lg:mt-6 lg:mb-9"
+        >
+          <span className="absolute left-0 top-0 h-px w-8 bg-accent" />
+        </div>
+
+        <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-0">
+          <div className="min-w-0 lg:col-span-5">
+            <div ref={copyRef} className="max-w-[30rem]">
+              <p
+                className="font-display text-[1.0625rem] font-bold leading-relaxed tracking-[0.04em] text-ink sm:text-[1.1875rem]"
+                style={{ fontVariationSettings: '"wght" 700' }}
+              >
+                tech<span className="text-accent">, </span>gaming
+                <span className="text-accent">, </span>music
+                <span className="text-accent">, </span>photography
+              </p>
+              <p className="mt-4 max-w-[43ch] text-pretty font-sans text-[0.975rem] leading-[1.7] text-muted sm:text-[1.03125rem]">
+                <span className="text-ink">I build PCs</span>, always messing around with AI to
+                make cool stuff, and barely ever leave the house. Mostly online, playing games,
+                or stepping out only when something looks worth taking{' '}
+                <span className="whitespace-nowrap">a photo of.</span>
+              </p>
+            </div>
+
+            <div ref={ctaRef} className="mt-7 flex flex-wrap items-center gap-3">
+              <a
+                href="#photos"
+                className="inline-flex min-h-11 items-center justify-center rounded-[3px] bg-ink px-6 font-sans text-sm font-medium text-base transition-colors duration-150 hover:bg-accent hover:text-ink"
+              >
+                Photos
+              </a>
+
+              {spotifyHref ? (
+                <a
+                  href={spotifyHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center justify-center rounded-[3px] border border-ink/18 bg-obsidian/45 px-5 font-sans text-sm font-medium text-ink transition-colors duration-150 hover:border-accent/70 hover:bg-accent/10"
+                >
+                  Spotify playlist
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex min-h-11 cursor-not-allowed items-center justify-center rounded-[3px] border border-ink/12 bg-obsidian/35 px-5 font-sans text-sm font-medium text-muted"
+                >
+                  Spotify playlist
+                </button>
+              )}
+            </div>
+
+            <div ref={dockWrapRef} className="mt-11 lg:mt-12">
+              <SocialGlassDock align="start" />
+            </div>
           </div>
-          <div className="w-full">
-            <LanyardPresence />
+
+          <div className="hidden lg:col-span-1 lg:block" aria-hidden="true" />
+
+          <div ref={weatherWrapRef} className="flex min-w-0 flex-col gap-6 lg:col-span-6">
+            <ConstantaWeather introPhase={introPhase} embedded />
+            <LanyardPresence embedded />
           </div>
         </div>
       </div>

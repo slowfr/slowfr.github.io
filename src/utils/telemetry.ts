@@ -531,3 +531,87 @@ export function calculateWindBars(windSpeed: number | null): WindBarState[] {
     active: index < activeCount,
   }))
 }
+
+export function extractClockDigits(
+  hours: string,
+  minutes: string,
+  seconds: string,
+): number[] {
+  return [
+    Number(hours[0] ?? '0'),
+    Number(hours[1] ?? '0'),
+    Number(minutes[0] ?? '0'),
+    Number(minutes[1] ?? '0'),
+    Number(seconds[0] ?? '0'),
+    Number(seconds[1] ?? '0'),
+  ]
+}
+
+export function shouldReplayTelemetryOnIntroDone(
+  prevPhase: string,
+  nextPhase: string,
+): boolean {
+  return prevPhase !== 'done' && nextPhase === 'done'
+}
+
+export const REEL_CYCLE_COUNT = 4
+export const REEL_DIGITS_PER_CYCLE = 10
+export const REEL_STEP_PERCENT =
+  100 / (REEL_CYCLE_COUNT * REEL_DIGITS_PER_CYCLE)
+export const REEL_CYCLE_SPAN_PERCENT =
+  REEL_DIGITS_PER_CYCLE * REEL_STEP_PERCENT
+const REEL_MAX_BOTTOM_PERCENT =
+  -((REEL_CYCLE_COUNT * REEL_DIGITS_PER_CYCLE - 1) * REEL_STEP_PERCENT)
+
+export const ODOMETER_REEL_DIGITS = Array.from(
+  { length: REEL_CYCLE_COUNT * REEL_DIGITS_PER_CYCLE },
+  (_, index) => index % REEL_DIGITS_PER_CYCLE,
+)
+
+export function getCanonicalReelPercent(digit: number): number {
+  const safeDigit = Number.isFinite(digit)
+    ? ((Math.trunc(digit) % REEL_DIGITS_PER_CYCLE) + REEL_DIGITS_PER_CYCLE) %
+      REEL_DIGITS_PER_CYCLE
+    : 0
+  const percent = -(safeDigit * REEL_STEP_PERCENT)
+  return Object.is(percent, -0) ? 0 : percent
+}
+
+export function computeReelSettleTarget(
+  currentYPercent: number,
+  targetDigit: number,
+  extraCycles = 1,
+): { fromYPercent: number; targetYPercent: number } {
+  let wrapped = Number.isFinite(currentYPercent)
+    ? currentYPercent % REEL_CYCLE_SPAN_PERCENT
+    : 0
+  if (wrapped > 0) wrapped -= REEL_CYCLE_SPAN_PERCENT
+  if (Object.is(wrapped, -0)) wrapped = 0
+
+  const baseTarget = getCanonicalReelPercent(targetDigit)
+  const minDistance =
+    extraCycles <= 0
+      ? REEL_STEP_PERCENT
+      : Math.min(2, extraCycles) * REEL_CYCLE_SPAN_PERCENT
+
+  let candidate = baseTarget
+  while (
+    wrapped - candidate < minDistance &&
+    candidate - REEL_CYCLE_SPAN_PERCENT >= REEL_MAX_BOTTOM_PERCENT
+  ) {
+    candidate -= REEL_CYCLE_SPAN_PERCENT
+  }
+
+  return {
+    fromYPercent: wrapped,
+    targetYPercent: Object.is(candidate, -0) ? 0 : candidate,
+  }
+}
+
+export function computeSnapReelStepPx(fontSizePx: number): number {
+  if (!Number.isFinite(fontSizePx) || fontSizePx <= 0) return 32
+  return Math.max(16, Math.ceil((fontSizePx * 1.12) / 4) * 4)
+}
+
+
+

@@ -8,7 +8,11 @@ const REST_CONTAINER_WIDTH =
   (socialLinks.length - 1) * DOCK_CONFIG.GAP +
   DOCK_CONFIG.PAD * 2
 
-export function SocialGlassDock() {
+interface SocialGlassDockProps {
+  align?: 'center' | 'start'
+}
+
+export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
   const specRef = useRef<HTMLDivElement>(null)
@@ -77,7 +81,7 @@ export function SocialGlassDock() {
       dock.style.transform = `translate3d(${frame.dockLeft.toFixed(2)}px, 0, 0)`
       dock.style.opacity = frame.dockOpacity.toFixed(3)
 
-      spec.style.background = `radial-gradient(150px 96px at ${frame.specX.toFixed(1)}px ${frame.specY.toFixed(1)}px, rgba(255, 255, 255, ${(0.56 * hoverBlend).toFixed(3)}), rgba(255, 255, 255, ${(0.14 * hoverBlend).toFixed(3)}) 45%, rgba(255, 255, 255, 0) 100%)`
+      spec.style.background = `radial-gradient(150px 76px at ${frame.specX.toFixed(1)}px ${DOCK_CONFIG.HEIGHT}px, rgba(215, 25, 33, ${(0.22 * hoverBlend).toFixed(3)}), rgba(244, 244, 240, ${(0.08 * hoverBlend).toFixed(3)}) 48%, rgba(255, 255, 255, 0) 100%)`
 
       frame.slots.forEach((slot, i) => {
         const slotEl = slotRefs.current[i]
@@ -242,7 +246,7 @@ export function SocialGlassDock() {
       ref={stageRef}
       data-testid="social-glass-dock"
       aria-label="Social links dock"
-      className="relative mx-auto block select-none"
+      className={`relative block select-none ${align === 'start' ? '-ml-[14px]' : 'mx-auto'}`}
       style={{
         width: `${REST_CONTAINER_WIDTH}px`,
         height: `${DOCK_CONFIG.HEIGHT}px`,
@@ -255,10 +259,10 @@ export function SocialGlassDock() {
         className="pointer-events-auto absolute -inset-x-10 -top-7 -bottom-4 z-0"
       />
 
-      {/* Frosted Liquid Glass Dock Base */}
+      {/* Open Hairline Baseline & Subtle Hover Sheen */}
       <div
         ref={dockRef}
-        className="optical-glass pointer-events-none absolute left-0 top-0 z-0 overflow-hidden rounded-[24px]"
+        className="pointer-events-none absolute left-0 top-0 z-0 overflow-hidden [mask-image:radial-gradient(88%_82%_at_50%_62%,black_25%,transparent_100%)]"
         style={{
           height: `${DOCK_CONFIG.HEIGHT}px`,
         }}
@@ -266,7 +270,7 @@ export function SocialGlassDock() {
         <div
           ref={specRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-[24px]"
+          className="pointer-events-none absolute inset-0"
         />
       </div>
 
@@ -312,7 +316,7 @@ export function SocialGlassDock() {
                       rel="noopener noreferrer"
                       aria-label={resolvedLabel}
                       onClick={() => triggerBumpRef.current?.(index)}
-                      className="block h-full w-full cursor-pointer rounded-[14px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="group/dock block h-full w-full cursor-pointer rounded-[6px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
                       <SocialDockIcon label={item.label} disabled={false} />
                     </a>
@@ -323,7 +327,7 @@ export function SocialGlassDock() {
                       onClick={() => {
                         void handleCopyDiscord(item.copyText!, index)
                       }}
-                      className="block h-full w-full cursor-pointer rounded-[14px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      className="group/dock block h-full w-full cursor-pointer rounded-[6px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
                       <SocialDockIcon label={item.label} disabled={false} />
                     </button>
@@ -333,7 +337,7 @@ export function SocialGlassDock() {
                       disabled
                       aria-disabled="true"
                       aria-label={`${resolvedLabel} (link unavailable)`}
-                      className="block h-full w-full cursor-not-allowed rounded-[14px]"
+                      className="group/dock block h-full w-full cursor-not-allowed rounded-[6px]"
                     >
                       <SocialDockIcon label={item.label} disabled={isDisabled} />
                     </button>
@@ -346,7 +350,7 @@ export function SocialGlassDock() {
                   tipRefs.current[index] = el
                 }}
                 aria-hidden="true"
-                className="optical-glass pointer-events-none absolute left-0 -top-8 z-20 flex h-7 items-center whitespace-nowrap rounded-card px-2.5 font-sans text-xs font-medium text-ink"
+                className="pointer-events-none absolute left-0 -top-8 z-20 flex h-6 items-center whitespace-nowrap rounded-[3px] border border-ink/15 bg-obsidian/95 px-2.5 font-sans text-[11px] font-medium text-ink"
               >
                 {tipText}
               </span>

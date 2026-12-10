@@ -1,15 +1,133 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
-import { ScrollTrigger } from '../lib/gsap'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
+import { gsap, ScrollTrigger } from '../lib/gsap'
 import { getLenis } from '../lib/lenis'
 import {
+  computeMagneticOffset,
+  resolveStickyHeaderHref,
   resolveStickyHeaderLabel,
+  SCENE_HOLD_DURATION,
   SCENE_IDS,
   type SceneId,
   type StickyHeaderLabel,
 } from '../utils/scrollHeader'
 
+interface MagneticHeaderLinkProps {
+  href: string
+  onClick: (e: MouseEvent<HTMLAnchorElement>) => void
+  reducedMotion: boolean
+  className: string
+  children: ReactNode
+  testId?: string
+  ariaLive?: 'polite' | 'off' | 'assertive'
+  ariaLabel?: string
+}
+
+function MagneticHeaderLink({
+  href,
+  onClick,
+  reducedMotion,
+  className,
+  children,
+  testId,
+  ariaLive,
+  ariaLabel,
+}: MagneticHeaderLinkProps) {
+  const wrapperRef = useRef<HTMLSpanElement>(null)
+  const linkRef = useRef<HTMLAnchorElement>(null)
+  const xToRef = useRef<gsap.QuickToFunc | null>(null)
+  const yToRef = useRef<gsap.QuickToFunc | null>(null)
+
+  useEffect(() => {
+    const link = linkRef.current
+    if (!link) return
+
+    if (reducedMotion) {
+      xToRef.current = null
+      yToRef.current = null
+      gsap.set(link, { clearProps: 'x,y' })
+      return
+    }
+
+    xToRef.current = gsap.quickTo(link, 'x', {
+      duration: 0.28,
+      ease: 'power3.out',
+    })
+    yToRef.current = gsap.quickTo(link, 'y', {
+      duration: 0.28,
+      ease: 'power3.out',
+    })
+
+    return () => {
+      xToRef.current = null
+      yToRef.current = null
+      gsap.killTweensOf(link)
+      gsap.set(link, { clearProps: 'x,y' })
+    }
+  }, [reducedMotion])
+
+  const resetPosition = useCallback(() => {
+    const link = linkRef.current
+    if (!link || reducedMotion) return
+    gsap.to(link, {
+      x: 0,
+      y: 0,
+      duration: 0.45,
+      ease: 'elastic.out(1, 0.65)',
+      overwrite: 'auto',
+    })
+  }, [reducedMotion])
+
+  const handlePointerMove = useCallback(
+    (e: PointerEvent<HTMLSpanElement>) => {
+      if (reducedMotion || e.pointerType === 'touch') return
+      const wrapper = wrapperRef.current
+      if (!wrapper) return
+      const { x, y } = computeMagneticOffset(
+        e.clientX,
+        e.clientY,
+        wrapper.getBoundingClientRect(),
+      )
+      xToRef.current?.(x)
+      yToRef.current?.(y)
+    },
+    [reducedMotion],
+  )
+
+  return (
+    <span
+      ref={wrapperRef}
+      onPointerEnter={handlePointerMove}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={resetPosition}
+      onPointerCancel={resetPosition}
+      className="relative -mx-2 -my-1.5 inline-flex shrink-0 items-center px-2 py-1.5"
+    >
+      <a
+        ref={linkRef}
+        href={href}
+        data-testid={testId}
+        aria-live={ariaLive}
+        aria-label={ariaLabel}
+        onClick={onClick}
+        className={`inline-block shrink-0 whitespace-nowrap will-change-transform ${className}`}
+      >
+        {children}
+      </a>
+    </span>
+  )
+}
+
 export function StickyHeader() {
   const [label, setLabel] = useState<StickyHeaderLabel>('slowframes')
+  const [scrolledPastHero, setScrolledPastHero] = useState<boolean>(false)
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -31,6 +149,14 @@ export function StickyHeader() {
       const lenis = getLenis()
       const scrollY = lenis ? lenis.scroll : window.scrollY
       const viewportHeight = window.innerHeight
+
+      const wordmarkEl = document.querySelector<HTMLElement>('[data-hero-wordmark]')
+      const pastHeroWordmark = wordmarkEl
+        ? wordmarkEl.getBoundingClientRect().bottom < 64
+        : scrollY > 220
+      setScrolledPastHero((prev) =>
+        prev === pastHeroWordmark ? prev : pastHeroWordmark,
+      )
 
       const photosEl = document.getElementById('photos')
       const photosTop = photosEl
@@ -99,41 +225,102 @@ export function StickyHeader() {
     }
   }, [reducedMotion])
 
-  const handleScrollTop = useCallback((e: MouseEvent<HTMLAnchorElement>) => {
-    e.preventDefault()
+  const scrollToPosition = useCallback((target: number | HTMLElement) => {
     const lenis = getLenis()
     if (lenis) {
-      lenis.scrollTo(0)
+      lenis.scrollTo(target)
+      return
+    }
+    if (typeof target === 'number') {
+      window.scrollTo({ top: target, behavior: 'smooth' })
     } else {
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      target.scrollIntoView({ behavior: 'smooth' })
     }
   }, [])
 
+  const handleScrollTop = useCallback(
+    (e: MouseEvent<HTMLAnchorElement>) => {
+      e.preventDefault()
+      scrollToPosition(0)
+    },
+    [scrollToPosition],
+  )
+
+  const handleLabelClick = useCallback(
+    (e: MouseEvent<HTMLAnchorElement>) => {
+      e.preventDefault()
+      if (label === 'slowframes') {
+        scrollToPosition(0)
+        return
+      }
+      if (label === 'photos') {
+        const photosEl = document.getElementById('photos')
+        if (photosEl) scrollToPosition(photosEl)
+        return
+      }
+
+      const st = ScrollTrigger.getById('scroll-scenes')
+      const sceneIndex = SCENE_IDS.indexOf(label as SceneId)
+      if (st && sceneIndex >= 0) {
+        const total = SCENE_IDS.length - 1 + SCENE_HOLD_DURATION
+        const targetY = Math.round(st.start + (st.end - st.start) * (sceneIndex / total))
+        scrollToPosition(targetY)
+        return
+      }
+
+      const scenesEl =
+        document.querySelector<HTMLElement>(`[data-reduced-scene="${label}"]`) ??
+        document.querySelector<HTMLElement>('[data-testid="scroll-scenes"]')
+      if (scenesEl) {
+        scrollToPosition(scenesEl)
+      }
+    },
+    [label, scrollToPosition],
+  )
+
   const isSceneLabel = SCENE_IDS.includes(label as SceneId)
+  const labelHref = resolveStickyHeaderHref(label)
 
   return (
     <header
       data-testid="sticky-header"
-      className="fixed inset-x-0 top-0 z-30 h-12 border-b border-ink/10 bg-base/65 backdrop-blur-md md:h-14"
+      className={`fixed inset-x-0 top-0 z-30 h-12 transition-colors duration-200 md:h-14 ${
+        scrolledPastHero
+          ? 'border-b border-ink/10 bg-base/80 backdrop-blur-md'
+          : 'border-b border-transparent bg-transparent'
+      }`}
     >
       <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-8 px-6 md:px-12">
-        <a
-          href="#"
-          onClick={handleScrollTop}
-          className="shrink-0 whitespace-nowrap font-display text-sm tracking-tight text-ink transition-colors duration-150 hover:text-accent"
+        <div
+          aria-hidden={!scrolledPastHero}
+          className={`transition-opacity duration-200 ${
+            scrolledPastHero ? 'opacity-100' : 'pointer-events-none opacity-0'
+          }`}
         >
-          vix2powered
-        </a>
+          <MagneticHeaderLink
+            href="#"
+            onClick={handleScrollTop}
+            reducedMotion={reducedMotion}
+            ariaLabel="Back to top"
+            className="font-display text-sm tracking-tight text-ink transition-colors duration-150 hover:text-accent"
+          >
+            vix2powered
+          </MagneticHeaderLink>
+        </div>
 
-        <span
-          data-testid="sticky-header-label"
-          aria-live="polite"
-          className={`shrink-0 whitespace-nowrap font-display text-sm tracking-tight transition-colors duration-150 ${
-            isSceneLabel ? 'text-ink' : 'text-muted'
+        <MagneticHeaderLink
+          href={labelHref}
+          onClick={handleLabelClick}
+          reducedMotion={reducedMotion}
+          testId="sticky-header-label"
+          ariaLive="polite"
+          ariaLabel={`Current section: ${label}`}
+          className={`font-display text-sm tracking-tight transition-colors duration-150 ${
+            isSceneLabel ? 'text-ink hover:text-accent' : 'text-muted hover:text-ink'
           }`}
         >
           {label}
-        </span>
+        </MagneticHeaderLink>
       </div>
     </header>
   )

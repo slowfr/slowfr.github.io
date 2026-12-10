@@ -7,20 +7,27 @@ import {
   calculateSolarArcState,
   calculateWindBars,
   computeNetworkClockOrigin,
+  computeReelSettleTarget,
+  computeSnapReelStepPx,
   convertTemperature,
+  extractClockDigits,
   extractLocalHHmm,
   formatConstantaClock,
   formatConstantaDate,
   formatFeelsLikeText,
   formatMinutesCompact,
   formatTemperatureParts,
+  getCanonicalReelPercent,
   getNextSecondTickDelayMs,
   getSyncedEpochMs,
   getWeatherLabel,
+  ODOMETER_REEL_DIGITS,
   parseCloudflareTraceTimestamp,
   parseTimeNowResponse,
   parseWeatherResponse,
+  REEL_STEP_PERCENT,
   resolveWeatherScene,
+  shouldReplayTelemetryOnIntroDone,
 } from '../src/utils/telemetry.ts'
 import {
   calculateSpotifyProgress,
@@ -58,7 +65,11 @@ import {
   projectPoint,
   seedCodingNodes,
 } from '../src/utils/canvasMath.ts'
-import { resolveStickyHeaderLabel } from '../src/utils/scrollHeader.ts'
+import {
+  computeMagneticOffset,
+  resolveStickyHeaderHref,
+  resolveStickyHeaderLabel,
+} from '../src/utils/scrollHeader.ts'
 import {
   buildPhotoRecord,
   formatShutter,
@@ -421,6 +432,30 @@ test('resolveStickyHeaderLabel tracks scroll position across hero, ScrollScenes,
     }),
     'music',
   )
+})
+
+test('computeMagneticOffset and resolveStickyHeaderHref clamp cursor attraction within subtle header bounds', () => {
+  const rect = { left: 100, top: 10, width: 120, height: 30 }
+
+  // Dead center produces zero offset
+  assert.deepEqual(computeMagneticOffset(160, 25, rect), { x: 0, y: 0 })
+
+  // Right/bottom edge produces positive bounded max shift
+  assert.deepEqual(computeMagneticOffset(220, 40, rect), { x: 8, y: 4 })
+
+  // Far past left/top edge still clamps cleanly to [-maxShiftX, -maxShiftY]
+  assert.deepEqual(computeMagneticOffset(0, -50, rect), { x: -8, y: -4 })
+
+  // Degenerate or non-finite inputs safely return zero offset
+  assert.deepEqual(computeMagneticOffset(Number.NaN, 25, rect), { x: 0, y: 0 })
+  assert.deepEqual(computeMagneticOffset(160, 25, { left: 0, top: 0, width: 0, height: 30 }), {
+    x: 0,
+    y: 0,
+  })
+
+  assert.equal(resolveStickyHeaderHref('slowframes'), '#')
+  assert.equal(resolveStickyHeaderHref('tech'), '#scenes')
+  assert.equal(resolveStickyHeaderHref('photos'), '#photos')
 })
 
 test('computeDockLayoutFrame calculates rest width, Gaussian magnification, 3D tilt, and reduced-motion stillness', () => {
@@ -909,4 +944,44 @@ test('bootSequence helpers progress deterministically through kernel/systemd log
   const doneFrame = evaluateBootFrame(timeline, timeline.totalSec)
   assert.equal(doneFrame.phase, 'done')
 })
+
+test('extractClockDigits and shouldReplayTelemetryOnIntroDone trigger replay strictly upon intro completion', () => {
+  assert.deepEqual(extractClockDigits('09', '45', '12'), [0, 9, 4, 5, 1, 2])
+  assert.deepEqual(extractClockDigits('23', '00', '07'), [2, 3, 0, 0, 0, 7])
+  assert.deepEqual(extractClockDigits('', '', ''), [0, 0, 0, 0, 0, 0])
+
+  assert.equal(shouldReplayTelemetryOnIntroDone('loading', 'morphing'), false)
+  assert.equal(shouldReplayTelemetryOnIntroDone('loading', 'done'), true)
+  assert.equal(shouldReplayTelemetryOnIntroDone('morphing', 'done'), true)
+  assert.equal(shouldReplayTelemetryOnIntroDone('done', 'done'), false)
+
+  assert.equal(ODOMETER_REEL_DIGITS.length, 40)
+  assert.equal(REEL_STEP_PERCENT, 2.5)
+  assert.equal(getCanonicalReelPercent(0), 0)
+  assert.equal(getCanonicalReelPercent(4), -10)
+  assert.equal(getCanonicalReelPercent(9), -22.5)
+
+  // Settling from arbitrary spinning position always rolls strictly forward without overflowing -97.5%
+  for (let current = 0; current >= -25; current -= 2.5) {
+    for (let digit = 0; digit <= 9; digit += 1) {
+      for (const extraCycles of [0, 1, 2]) {
+        const settle = computeReelSettleTarget(current, digit, extraCycles)
+        assert.ok(settle.fromYPercent <= 0 && settle.fromYPercent > -25)
+        assert.ok(settle.targetYPercent < settle.fromYPercent)
+        assert.ok(settle.targetYPercent >= -97.5)
+        const landedStep = Math.round(Math.abs(settle.targetYPercent) / REEL_STEP_PERCENT)
+        assert.equal(landedStep % 10, digit)
+      }
+    }
+  }
+
+  // Reel step heights quantize to multiples of 4px so digits and °C/°F align with zero subpixel drift
+  assert.equal(computeSnapReelStepPx(30.39), 36)
+  assert.equal(computeSnapReelStepPx(39.19), 44)
+  assert.equal(computeSnapReelStepPx(17.94), 24)
+  assert.equal(computeSnapReelStepPx(0), 32)
+})
+
+
+
 

@@ -123,8 +123,8 @@ export function PhotoCarousel({
       onKeyDown={handleStageKeyDown}
       className="mx-auto mt-10 w-full max-w-6xl px-6 md:px-12"
     >
-      <div className="relative select-none overflow-hidden rounded-card border border-line bg-surface">
-        <div className="relative flex h-[52vh] min-h-[320px] max-h-[620px] w-full items-center justify-center sm:h-[60vh]">
+      <div className="relative select-none overflow-hidden rounded-[3px] border border-ink/10 bg-obsidian/80">
+        <div className="relative flex h-[54vh] min-h-[320px] max-h-[640px] w-full items-center justify-center sm:h-[62vh]">
           <button
             type="button"
             data-testid="carousel-open-lightbox"
@@ -140,7 +140,7 @@ export function PhotoCarousel({
             className="group relative flex h-full w-full cursor-zoom-in select-none items-center justify-center p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent sm:p-6"
           >
             {isBroken ? (
-              <div className="flex h-full w-full select-none flex-col items-center justify-center gap-2 rounded-[6px] border border-line/70 bg-base/60 px-6 text-center">
+              <div className="flex h-full w-full select-none flex-col items-center justify-center gap-2 rounded-[3px] border border-line/70 bg-base/60 px-6 text-center">
                 <p className="font-display text-sm text-ink">{activePhoto.camera}</p>
                 <p className="font-sans text-xs text-muted">{activePhoto.filename}</p>
               </div>
@@ -167,7 +167,7 @@ export function PhotoCarousel({
 
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-card border border-line/80 bg-base/75 text-muted opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 sm:right-4 sm:top-4"
+              className="pointer-events-none absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-ink/15 bg-base/80 text-muted opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 sm:right-4 sm:top-4"
             >
               <Expand className="h-4 w-4" />
             </span>
@@ -180,7 +180,7 @@ export function PhotoCarousel({
                 data-testid="carousel-prev"
                 onClick={() => stepBy(-1)}
                 aria-label="Previous photo"
-                className="optical-glass optical-glass-interactive absolute left-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-card text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:left-4"
+                className="absolute left-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/75 text-ink backdrop-blur-sm transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:left-4"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -190,7 +190,7 @@ export function PhotoCarousel({
                 data-testid="carousel-next"
                 onClick={() => stepBy(1)}
                 aria-label="Next photo"
-                className="optical-glass optical-glass-interactive absolute right-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-card text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:right-4"
+                className="absolute right-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/75 text-ink backdrop-blur-sm transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:right-4"
               >
                 <ChevronRight className="h-5 w-5" />
               </button>
@@ -200,7 +200,7 @@ export function PhotoCarousel({
       </div>
 
       {/* Metadata + Counter + Thumbnail Strip */}
-      <div className="mt-4 flex flex-col gap-4 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mt-4 flex flex-col gap-4 pt-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
           <span
             data-testid="carousel-counter"
@@ -208,7 +208,7 @@ export function PhotoCarousel({
           >
             {formatPhotoCounter(safeIndex, total)}
           </span>
-          <span aria-hidden="true" className="text-line">
+          <span aria-hidden="true" className="text-accent">
             /
           </span>
           <span className="font-sans">{activePhoto.camera}</span>
@@ -246,10 +246,10 @@ export function PhotoCarousel({
                   aria-selected={isSelected}
                   aria-label={`View photo ${index + 1} of ${total}`}
                   onClick={() => goToIndex(index)}
-                  className={`relative h-11 w-14 shrink-0 cursor-pointer select-none overflow-hidden rounded-[6px] border bg-surface transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:h-12 sm:w-16 ${
+                  className={`relative h-11 w-14 shrink-0 cursor-pointer select-none overflow-hidden rounded-[3px] border bg-obsidian transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:h-12 sm:w-16 ${
                     isSelected
                       ? 'border-accent opacity-100'
-                      : 'border-line opacity-55 hover:border-ink/40 hover:opacity-90'
+                      : 'border-ink/15 opacity-60 hover:border-ink/40 hover:opacity-95'
                   }`}
                 >
                   {thumbBroken ? (
@@ -262,8 +262,6 @@ export function PhotoCarousel({
                       alt=""
                       aria-hidden="true"
                       draggable={false}
-                      loading="lazy"
-                      decoding="async"
                       referrerPolicy="no-referrer"
                       onError={() =>
                         setBrokenIds((prev) => ({ ...prev, [photo.id]: true }))

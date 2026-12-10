@@ -36,7 +36,11 @@ import {
 
 const REST_FALLBACK_POLL_MS = 30_000
 
-export function LanyardPresence() {
+interface LanyardPresenceProps {
+  embedded?: boolean
+}
+
+export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
   const [presence, setPresence] = useState<LanyardSnapshot>(EMPTY_LANYARD)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [brokenImages, setBrokenImages] = useState<Record<string, true>>({})
@@ -479,10 +483,12 @@ export function LanyardPresence() {
     volumeDockTimelineRef.current?.kill()
     gsap.killTweensOf([wrap, inner])
 
+    const dockGap = embedded ? 0 : 10
+
     if (!volumeDockMountedRef.current) {
       volumeDockMountedRef.current = true
       if (isPreviewActive) {
-        gsap.set(wrap, { width: 40, marginLeft: 10, opacity: 1 })
+        gsap.set(wrap, { width: 40, marginLeft: dockGap, opacity: 1 })
         gsap.set(inner, { x: 0, scale: 1, filter: 'blur(0px)' })
       } else {
         gsap.set(wrap, { width: 0, marginLeft: 0, opacity: 0 })
@@ -493,7 +499,7 @@ export function LanyardPresence() {
 
     if (reducedMotion) {
       if (isPreviewActive) {
-        gsap.set(wrap, { width: 40, marginLeft: 10, opacity: 1 })
+        gsap.set(wrap, { width: 40, marginLeft: dockGap, opacity: 1 })
         gsap.set(inner, { x: 0, scale: 1, filter: 'blur(0px)' })
       } else {
         gsap.set(wrap, { width: 0, marginLeft: 0, opacity: 0 })
@@ -509,7 +515,7 @@ export function LanyardPresence() {
         wrap,
         {
           width: 40,
-          marginLeft: 10,
+          marginLeft: dockGap,
           opacity: 1,
           duration: 0.38,
           ease: 'power3.out',
@@ -554,7 +560,7 @@ export function LanyardPresence() {
         0,
       )
     }
-  }, [isPreviewActive, reducedMotion])
+  }, [isPreviewActive, reducedMotion, embedded])
 
   useEffect(() => {
     const paintBars = (levels: readonly number[], pausedFloor: boolean) => {
@@ -643,11 +649,19 @@ export function LanyardPresence() {
     <div className="flex w-full items-stretch">
       <div
         data-testid="lanyard-presence"
-        className="optical-glass optical-glass-interactive min-w-0 flex-1 overflow-hidden rounded-card"
+        className={
+          embedded
+            ? 'min-w-0 flex-1 overflow-hidden'
+            : 'editorial-plate editorial-plate-interactive min-w-0 flex-1 overflow-hidden rounded-[4px]'
+        }
       >
         <div className="relative z-10">
         {/* Top Row: Discord Profile & Live Status */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 sm:px-5">
+        <div
+          className={`flex items-center justify-between gap-3 ${
+            embedded ? 'px-0 py-1.5' : 'px-4 py-3 sm:px-5'
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-3">
             <div className="relative h-9 w-9 shrink-0">
               {presence.user.avatarUrl && !brokenImages[presence.user.avatarUrl] ? (
@@ -738,7 +752,11 @@ export function LanyardPresence() {
         {/* Bottom Row: Live Spotify Track / Active Game / Idle */}
         <div
           data-testid="lanyard-spotify-section"
-          className="border-t border-ink/15 px-4 py-2.5 sm:px-5"
+          className={
+            embedded
+              ? 'mt-2.5 px-0 py-1.5'
+              : 'border-t border-ink/10 px-4 py-2.5 sm:px-5'
+          }
         >
           {spotify && activeProgress ? (
             <div>
@@ -760,10 +778,10 @@ export function LanyardPresence() {
                             : prev,
                         )
                       }
-                      className="h-8 w-8 shrink-0 rounded-[6px] border border-ink/15 object-cover"
+                      className="h-8 w-8 shrink-0 rounded-[3px] border border-ink/15 object-cover"
                     />
                   ) : (
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-ink/15 bg-surface">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[3px] border border-ink/15 bg-surface">
                       <svg
                         viewBox="0 0 24 24"
                         aria-hidden="true"
@@ -944,7 +962,11 @@ export function LanyardPresence() {
       >
         <div
           ref={volumeDockInnerRef}
-          className="optical-glass optical-glass-interactive box-border flex w-[40px] shrink-0 flex-col items-center justify-between gap-2 rounded-card px-1.5 py-2.5 will-change-transform"
+          className={
+            embedded
+              ? 'box-border flex w-[40px] shrink-0 flex-col items-center justify-between gap-2 bg-obsidian/45 px-1.5 py-2 will-change-transform'
+              : 'editorial-plate editorial-plate-interactive box-border flex w-[40px] shrink-0 flex-col items-center justify-between gap-2 rounded-[4px] px-1.5 py-2.5 will-change-transform'
+          }
         >
           <div
             ref={volumeTrackRef}

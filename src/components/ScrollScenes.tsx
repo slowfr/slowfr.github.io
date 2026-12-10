@@ -1,5 +1,6 @@
 import { useGSAP } from '@gsap/react'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { pixelPhotos } from 'virtual:pixel-gallery'
 import { Draggable, gsap, ScrollTrigger } from '../lib/gsap'
 import { getLenis } from '../lib/lenis'
 import {
@@ -24,8 +25,7 @@ interface SceneSpec {
   id: 'tech' | 'gaming' | 'music' | 'photography'
   heading: string
   copy: string
-  detailLabel: string
-  detailValue: string
+  items: readonly string[]
   palette: SceneFieldPalette
 }
 
@@ -33,34 +33,37 @@ const SCENES: readonly SceneSpec[] = [
   {
     id: 'tech',
     heading: 'tech',
-    copy: "I don't really code. I build PCs, tweak hardware, and use AI to put cool things together.(this whole website is fully vibe coded ;))",
-    detailLabel: 'focus',
-    detailValue: 'custom PCs · hardware · AI builds',
+    copy: "I don't really code. I build PCs, tweak hardware, and use AI to put cool things together. (this whole website is fully vibe coded ;))",
+    items: ['custom PCs', 'hardware', 'AI builds'],
     palette: SCENE_PALETTES[0],
   },
   {
     id: 'gaming',
     heading: 'gaming',
     copy: 'Late night lobbies, co-op chaos, and story games when they actually grab me.',
-    detailLabel: 'in rotation',
-    detailValue:
-      'Fortnite · CS2 · Watch Dogs 2 · Phasmophobia · Escape the Backrooms · Roblox · Stray',
+    items: [
+      'Fortnite',
+      'CS2',
+      'Watch Dogs 2',
+      'Phasmophobia',
+      'Escape the Backrooms',
+      'Roblox',
+      'Stray',
+    ],
     palette: SCENE_PALETTES[1],
   },
   {
     id: 'music',
     heading: 'music',
     copy: 'Whatever sounds good really. Lots of breakcore and jungle, atmospheric udie-style tracks, puresnow, and other chill stuff.',
-    detailLabel: 'sounds',
-    detailValue: 'breakcore · jungle · puresnow · udiennx · chill',
+    items: ['breakcore', 'jungle', 'puresnow', 'udiennx', 'chill'],
     palette: SCENE_PALETTES[2],
   },
   {
     id: 'photography',
     heading: 'photography',
     copy: 'Anything that looks cool. Portraits, empty streets, cars, night walks, and long exposures.',
-    detailLabel: 'subjects',
-    detailValue: 'portraits · streets · cars · night · long exposure',
+    items: ['portraits', 'streets', 'cars', 'night', 'long exposure'],
     palette: SCENE_PALETTES[3],
   },
 ] as const
@@ -91,7 +94,6 @@ function SceneFieldBackdrop({
 
     const syncSize = () => {
       const rect = canvas.getBoundingClientRect()
-      // Optimal ~840px cap keeps ultra-soft gradients seamless and locks high frame rate during fast scroll
       const scale = Math.min(1, 840 / Math.max(1, rect.width, rect.height))
       const w = Math.max(1, Math.round(rect.width * scale))
       const h = Math.max(1, Math.round(rect.height * scale))
@@ -225,26 +227,23 @@ function SceneFieldBackdrop({
   )
 }
 
-function CornerMarks() {
+function DottedItemsLine({ items }: { items: readonly string[] }) {
   return (
-    <>
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute left-3 top-3 h-2.5 w-2.5 border-l border-t border-ink/25"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute right-3 top-3 h-2.5 w-2.5 border-r border-t border-ink/25"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-3 left-3 h-2.5 w-2.5 border-b border-l border-ink/25"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-3 right-3 h-2.5 w-2.5 border-b border-r border-ink/25"
-      />
-    </>
+    <p
+      className="font-display text-xs font-bold leading-relaxed tracking-[0.03em] text-ink/90 sm:text-[0.875rem]"
+      style={{ fontVariationSettings: '"wght" 700' }}
+    >
+      {items.map((item, idx) => (
+        <span key={item}>
+          {idx > 0 && (
+            <span aria-hidden="true" className="mx-1.5 text-accent">
+              ·
+            </span>
+          )}
+          <span>{item}</span>
+        </span>
+      ))}
+    </p>
   )
 }
 
@@ -306,8 +305,8 @@ function CodingSurface({
         let targetHeat = 0
         if (pointerActive) {
           const d = Math.hypot(node.x - pointerX, node.y - pointerY)
-          if (d < 148) {
-            targetHeat = 1 - d / 148
+          if (d < 156) {
+            targetHeat = 1 - d / 156
           }
         }
         node.heat += (targetHeat - node.heat) * (reducedMotion ? 1 : 0.16)
@@ -318,14 +317,14 @@ function CodingSurface({
         for (let j = i + 1; j < nodes.length; j += 1) {
           const b = nodes[j]
           const dist = Math.hypot(a.x - b.x, a.y - b.y)
-          if (dist > 96) continue
+          if (dist > 106) continue
           const strength = Math.max(a.heat, b.heat)
-          const alpha = 0.18 + strength * 0.56
+          const alpha = 0.2 + strength * 0.62
           ctx.strokeStyle =
-            strength > 0.52
+            strength > 0.48
               ? `rgba(215, 25, 33, ${alpha})`
-              : `rgba(244, 244, 240, ${alpha * 0.76})`
-          ctx.lineWidth = strength > 0.52 ? 1.25 : 1
+              : `rgba(244, 244, 240, ${alpha * 0.72})`
+          ctx.lineWidth = strength > 0.48 ? 1.35 : 0.9
           ctx.beginPath()
           ctx.moveTo(a.x, a.y)
           ctx.lineTo(b.x, b.y)
@@ -333,15 +332,15 @@ function CodingSurface({
         }
       }
 
-      const restRgb = [92, 92, 102] as const
+      const restRgb = [104, 104, 114] as const
       for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i]
         const heatT = Math.min(1, Math.max(0, node.heat))
         const color =
-          heatT > 0.52
+          heatT > 0.48
             ? HERO_CANVAS_CONFIG.ACCENT_RGB
-            : mixRgb(restRgb, HERO_CANVAS_CONFIG.INK_RGB, heatT / 0.52)
-        const radius = 2.2 + heatT * 3.2
+            : mixRgb(restRgb, HERO_CANVAS_CONFIG.INK_RGB, heatT / 0.48)
+        const radius = 2.4 + heatT * 3.2
         ctx.fillStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
         ctx.beginPath()
         ctx.arc(node.x, node.y, radius, 0, Math.PI * 2)
@@ -349,10 +348,10 @@ function CodingSurface({
       }
 
       if (pointerActive) {
-        ctx.strokeStyle = 'rgba(215, 25, 33, 0.22)'
+        ctx.strokeStyle = 'rgba(215, 25, 33, 0.28)'
         ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(pointerX, pointerY, 22, 0, Math.PI * 2)
+        ctx.arc(pointerX, pointerY, 24, 0, Math.PI * 2)
         ctx.stroke()
       }
     }
@@ -420,9 +419,8 @@ function CodingSurface({
     <div
       ref={wrapRef}
       data-testid="scene-surface-tech"
-      className="optical-glass optical-glass-interactive relative h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
+      className="relative h-[200px] w-full overflow-hidden [mask-image:radial-gradient(90%_86%_at_50%_50%,black_58%,transparent_100%)] sm:h-[260px] md:h-[390px]"
     >
-      <CornerMarks />
       <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
     </div>
   )
@@ -450,7 +448,8 @@ function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
           const dist = Math.hypot(this.x, this.y)
           gsap.set(ring, {
             scale: 1 + Math.min(0.28, dist / 240),
-            borderColor: dist > 28 ? 'rgba(215, 25, 33, 0.45)' : 'rgba(244, 244, 240, 0.14)',
+            borderColor:
+              dist > 28 ? 'rgba(215, 25, 33, 0.5)' : 'rgba(244, 244, 240, 0.16)',
           })
         },
         onRelease() {
@@ -475,7 +474,7 @@ function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
           })
           gsap.to(ring, {
             scale: 1,
-            borderColor: 'rgba(244, 244, 240, 0.14)',
+            borderColor: 'rgba(244, 244, 240, 0.16)',
             duration: 0.55,
             ease: 'power2.out',
             overwrite: true,
@@ -495,9 +494,8 @@ function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
     <div
       ref={cardRef}
       data-testid="scene-surface-gaming"
-      className="optical-glass optical-glass-interactive relative flex h-[220px] w-full select-none items-center justify-center overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
+      className="relative flex h-[200px] w-full select-none items-center justify-center overflow-hidden rounded-[3px] border border-ink/12 bg-obsidian/55 sm:h-[260px] md:h-[390px]"
     >
-      <CornerMarks />
       <div
         ref={gridRef}
         aria-hidden="true"
@@ -508,37 +506,47 @@ function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
         }}
       />
 
+      {/* Full-field tactical axis lines */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-ink/8"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-ink/8"
+      />
+
       {/* Calibrated origin target rings */}
       <div
         ref={ringRef}
         aria-hidden="true"
-        className="pointer-events-none absolute h-40 w-40 rounded-full border border-ink/15"
+        className="pointer-events-none absolute h-44 w-44 rounded-full border border-ink/16 sm:h-52 sm:w-52"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute h-24 w-24 rounded-full border border-ink/10"
+        className="pointer-events-none absolute h-24 w-24 rounded-full border border-ink/10 sm:h-28 sm:w-28"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute h-1.5 w-1.5 rounded-full bg-accent/70"
+        className="pointer-events-none absolute h-1.5 w-1.5 rounded-full bg-accent/80"
       />
 
       <div
         ref={puckRef}
         role="presentation"
-        className="relative flex h-16 w-16 cursor-grab items-center justify-center rounded-card border border-ink/55 bg-base/90 active:cursor-grabbing"
+        className="relative flex h-14 w-14 cursor-grab items-center justify-center rounded-[3px] border border-ink/55 bg-base/95 active:cursor-grabbing sm:h-16 sm:w-16"
       >
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-1.5 rounded-[4px] border border-accent"
+          className="pointer-events-none absolute inset-1.5 rounded-[2px] border border-accent"
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-ink/60"
+          className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-ink/65"
         />
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-ink/60"
+          className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-ink/65"
         />
       </div>
     </div>
@@ -592,10 +600,10 @@ function MusicSurface({
       hoverGain += (targetHover - hoverGain) * (dt === 0 ? 1 : Math.min(1, dt * 10))
       if (!pointerActive && hoverGain < 0.005) hoverGain = 0
 
-      const cols = Math.max(24, Math.min(32, Math.round(width / 20)))
-      const rows = 12
-      const padX = 28
-      const padY = 28
+      const cols = Math.max(28, Math.min(56, Math.round(width / 20)))
+      const rows = 14
+      const padX = 8
+      const padY = 14
       const usableW = Math.max(1, width - padX * 2)
       const usableH = Math.max(1, height - padY * 2)
       const hasInteractivePeak = hoverGain > 0.06 || pulse > 0.04
@@ -622,7 +630,7 @@ function MusicSurface({
           waveTime,
         )
         const level = baseLevel + (hoverLevel - baseLevel) * hoverGain
-        const maxRow = Math.floor(level * rows)
+        const maxRow = Math.floor(level * (rows - 1))
         const x = padX + tCol * usableW
 
         for (let r = 0; r < rows; r += 1) {
@@ -630,16 +638,17 @@ function MusicSurface({
           const tRow = r / (rows - 1)
           const y = padY + (1 - tRow) * usableH
           const isPeakCap =
-            hasInteractivePeak && r === maxRow && maxRow >= Math.floor(rows * 0.5)
-          const isPulseAccent = pulse > 0.22 && r >= Math.floor(rows * 0.58)
+            (hasInteractivePeak && r === maxRow && maxRow >= Math.floor(rows * 0.45)) ||
+            (!hasInteractivePeak && r === maxRow && (c % 5 === 0 || maxRow >= 5))
+          const isPulseAccent = pulse > 0.22 && r >= Math.floor(rows * 0.56)
           const color =
             isPeakCap || isPulseAccent
               ? HERO_CANVAS_CONFIG.ACCENT_RGB
-              : mixRgb([76, 76, 86], HERO_CANVAS_CONFIG.INK_RGB, 0.35 + tRow * 0.65)
+              : mixRgb([72, 72, 80], HERO_CANVAS_CONFIG.INK_RGB, 0.28 + tRow * 0.68)
 
           ctx.fillStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
           ctx.beginPath()
-          ctx.arc(x, y, 1.6 + tRow * 0.85, 0, Math.PI * 2)
+          ctx.arc(x, y, 1.8 + tRow * 0.9, 0, Math.PI * 2)
           ctx.fill()
         }
       }
@@ -714,9 +723,8 @@ function MusicSurface({
     <div
       ref={wrapRef}
       data-testid="scene-surface-music"
-      className="optical-glass optical-glass-interactive relative h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
+      className="relative h-[170px] w-full cursor-crosshair overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)] sm:h-[220px] md:h-[270px]"
     >
-      <CornerMarks />
       <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
     </div>
   )
@@ -727,6 +735,8 @@ function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
   const outerRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const reticleRef = useRef<HTMLDivElement>(null)
+  const [imgBroken, setImgBroken] = useState(false)
+  const previewPhoto = pixelPhotos[0] ?? null
 
   useGSAP(
     () => {
@@ -750,10 +760,10 @@ function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
         const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1
         outerX(nx * -8)
         outerY(ny * -8)
-        innerX(nx * -16)
-        innerY(ny * -16)
-        reticleX(nx * 26)
-        reticleY(ny * 26)
+        innerX(nx * -15)
+        innerY(ny * -15)
+        reticleX(nx * 24)
+        reticleY(ny * 24)
       }
 
       const onPointerLeave = () => {
@@ -777,64 +787,80 @@ function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
     { scope: linkRef, dependencies: [reducedMotion] },
   )
 
+  const lensReadout = previewPhoto?.specs
+    ? previewPhoto.specs.split(' · ').slice(0, 2).join(' · ')
+    : '24mm · f/1.9'
+
   return (
     <a
       ref={linkRef}
       href="#photos"
       aria-label="Open the photo gallery"
       data-testid="scene-surface-photography"
-      className="optical-glass optical-glass-interactive group relative block h-[220px] w-full overflow-hidden rounded-card sm:h-[260px] md:h-[380px]"
+      className="group relative block h-[210px] w-full overflow-hidden rounded-[3px] border border-ink/16 bg-obsidian/80 transition-colors duration-200 hover:border-ink/30 sm:h-[265px] md:h-[375px]"
     >
-      <CornerMarks />
-      {/* Rule of thirds optical guides */}
+      {previewPhoto && !imgBroken && (
+        <img
+          src={previewPhoto.src}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          onError={() => setImgBroken(true)}
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28 grayscale transition-all duration-500 group-hover:opacity-45 group-hover:grayscale-0 ${
+            reducedMotion ? '' : 'group-hover:scale-[1.02]'
+          }`}
+        />
+      )}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-obsidian/95 via-base/40 to-base/60"
+      />
+
+      {/* Rule of thirds viewfinder guides */}
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-6 left-1/3 w-px bg-ink/8"
+        className="pointer-events-none absolute inset-y-6 left-1/3 w-px bg-ink/14"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-6 left-2/3 w-px bg-ink/8"
+        className="pointer-events-none absolute inset-y-6 left-2/3 w-px bg-ink/14"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-6 top-1/3 h-px bg-ink/8"
+        className="pointer-events-none absolute inset-x-6 top-1/3 h-px bg-ink/14"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-6 top-2/3 h-px bg-ink/8"
+        className="pointer-events-none absolute inset-x-6 top-2/3 h-px bg-ink/14"
       />
 
       <div
         ref={outerRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-6 rounded-card border border-ink/20"
+        className="pointer-events-none absolute inset-5 rounded-[2px] border border-ink/18"
       />
       <div
         ref={innerRef}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-12 rounded-card border border-ink/15"
+        className="pointer-events-none absolute inset-11 rounded-[2px] border border-ink/12"
       />
       <div
         ref={reticleRef}
         aria-hidden="true"
-        className="pointer-events-none absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2 rounded-card border border-accent/80"
+        className="pointer-events-none absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-accent/85 sm:h-24 sm:w-24"
       >
-        <span className="absolute left-1/2 top-3 bottom-3 w-px -translate-x-1/2 bg-ink/45" />
-        <span className="absolute top-1/2 left-3 right-3 h-px -translate-y-1/2 bg-ink/45" />
+        <span className="absolute left-1/2 top-3 bottom-3 w-px -translate-x-1/2 bg-ink/55" />
+        <span className="absolute top-1/2 left-3 right-3 h-px -translate-y-1/2 bg-ink/55" />
       </div>
 
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-5 left-6 font-sans text-xs tracking-wide text-ink/75"
-      >
-        24mm · f/1.9
-      </span>
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute bottom-5 right-6 font-sans text-xs text-ink/90 transition-transform duration-200 group-hover:translate-x-0.5"
-      >
-        Photos →
-      </span>
+      <div className="pointer-events-none absolute inset-x-6 bottom-4 flex items-center justify-between">
+        <span className="font-display text-xs tabular-nums tracking-wider text-ink/90">
+          {lensReadout}
+        </span>
+        <span className="font-sans text-xs font-medium text-ink transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent">
+          Photos →
+        </span>
+      </div>
     </a>
   )
 }
@@ -850,70 +876,198 @@ function SceneBody({
 }) {
   const { palette } = scene
 
-  return (
-    <div className="grid w-full grid-cols-1 items-center gap-5 sm:gap-8 md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] md:gap-12 lg:gap-16">
-      <div className="min-w-0 max-w-md">
+  if (scene.id === 'tech') {
+    return (
+      <div className="grid w-full grid-cols-1 items-center gap-6 md:grid-cols-12 md:gap-10">
+        <div className="min-w-0 lg:col-span-5 md:col-span-5">
+          <div data-scene-index className="mb-3 flex items-center gap-3 will-change-transform">
+            <span
+              className="font-display text-xs font-bold tabular-nums tracking-[0.16em] text-accent"
+              style={{ fontVariationSettings: '"wght" 700' }}
+            >
+              {palette.indexLabel}
+            </span>
+            <span aria-hidden="true" className="h-px w-8 bg-ink/25" />
+          </div>
+
+          <h2
+            data-scene-heading
+            className="font-display text-[clamp(2.5rem,5.4vw,4.85rem)] leading-[0.88] tracking-tight text-ink will-change-transform"
+          >
+            {scene.heading}
+          </h2>
+
+          <div
+            data-scene-copy
+            className="mt-4 max-w-[38ch] space-y-4 text-pretty will-change-transform sm:mt-5"
+          >
+            <p className="font-sans text-sm leading-[1.7] text-muted sm:text-[1.03125rem]">
+              {scene.copy}
+            </p>
+            <DottedItemsLine items={scene.items} />
+          </div>
+
+          <p
+            data-scene-hint
+            className="mt-4 font-sans text-xs tracking-wide text-muted/80 will-change-transform sm:mt-6"
+          >
+            {palette.hint}
+          </p>
+        </div>
+
+        <div data-scene-surface className="min-w-0 will-change-transform md:col-span-7">
+          <CodingSurface active={active} reducedMotion={reducedMotion} />
+        </div>
+      </div>
+    )
+  }
+
+  if (scene.id === 'gaming') {
+    return (
+      <div className="grid w-full grid-cols-1 items-center gap-6 md:grid-cols-12 md:gap-10 lg:gap-14">
         <div
-          data-scene-index
-          className="mb-2.5 flex items-center gap-3 will-change-transform sm:mb-3"
+          data-scene-surface
+          className="order-2 min-w-0 will-change-transform md:order-1 md:col-span-7"
         >
-          <span className="font-sans text-xs tracking-[0.2em] uppercase tabular-nums text-muted">
-            {palette.indexLabel} / 04
+          <GamingSurface reducedMotion={reducedMotion} />
+        </div>
+
+        <div className="order-1 min-w-0 md:order-2 md:col-span-5">
+          <div data-scene-index className="mb-3 flex items-center gap-3 will-change-transform">
+            <span
+              className="font-display text-xs font-bold tabular-nums tracking-[0.16em] text-accent"
+              style={{ fontVariationSettings: '"wght" 700' }}
+            >
+              {palette.indexLabel}
+            </span>
+            <span aria-hidden="true" className="h-px w-8 bg-ink/25" />
+          </div>
+
+          <h2
+            data-scene-heading
+            className="font-display text-[clamp(2.5rem,5.4vw,4.85rem)] leading-[0.88] tracking-tight text-ink will-change-transform"
+          >
+            {scene.heading}
+          </h2>
+
+          <div
+            data-scene-copy
+            className="mt-4 max-w-[38ch] space-y-4 will-change-transform sm:mt-5"
+          >
+            <p className="text-pretty font-sans text-sm leading-[1.7] text-muted sm:text-[1.03125rem]">
+              {scene.copy}
+            </p>
+            <ul
+              aria-label="Games in rotation"
+              className="grid grid-cols-2 gap-x-6 gap-y-1.5 font-sans text-xs text-ink/90 sm:text-[13px]"
+            >
+              {scene.items.map((game) => (
+                <li key={game} className="truncate">
+                  {game}
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <p
+            data-scene-hint
+            className="mt-4 font-sans text-xs tracking-wide text-muted/80 will-change-transform sm:mt-6"
+          >
+            {palette.hint}
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  if (scene.id === 'music') {
+    return (
+      <div className="flex w-full flex-col gap-5 sm:gap-7">
+        <div className="grid w-full grid-cols-1 items-end gap-4 border-b border-ink/10 pb-5 md:grid-cols-12 md:gap-10 md:pb-6">
+          <div className="min-w-0 md:col-span-5">
+            <div data-scene-index className="mb-2.5 flex items-center gap-3 will-change-transform">
+              <span
+                className="font-display text-xs font-bold tabular-nums tracking-[0.16em] text-accent"
+                style={{ fontVariationSettings: '"wght" 700' }}
+              >
+                {palette.indexLabel}
+              </span>
+              <span aria-hidden="true" className="h-px w-8 bg-ink/25" />
+            </div>
+
+            <h2
+              data-scene-heading
+              className="font-display text-[clamp(2.5rem,5.4vw,4.85rem)] leading-[0.88] tracking-tight text-ink will-change-transform"
+            >
+              {scene.heading}
+            </h2>
+          </div>
+
+          <div className="min-w-0 md:col-span-7">
+            <div data-scene-copy className="max-w-[48ch] space-y-3 will-change-transform">
+              <p className="text-pretty font-sans text-sm leading-[1.7] text-muted sm:text-[1.03125rem]">
+                {scene.copy}
+              </p>
+              <DottedItemsLine items={scene.items} />
+            </div>
+            <p
+              data-scene-hint
+              className="mt-3 font-sans text-xs tracking-wide text-muted/80 will-change-transform"
+            >
+              {palette.hint}
+            </p>
+          </div>
+        </div>
+
+        <div data-scene-surface className="w-full will-change-transform">
+          <MusicSurface active={active} reducedMotion={reducedMotion} />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="grid w-full grid-cols-1 items-center gap-6 md:grid-cols-12 md:gap-10 lg:gap-12">
+      <div className="min-w-0 md:col-span-6">
+        <div data-scene-index className="mb-3 flex items-center gap-3 will-change-transform">
+          <span
+            className="font-display text-xs font-bold tabular-nums tracking-[0.16em] text-accent"
+            style={{ fontVariationSettings: '"wght" 700' }}
+          >
+            {palette.indexLabel}
           </span>
-          <span aria-hidden="true" className="flex items-center gap-1.5">
-            <span
-              className="h-2 w-2 rounded-[2px] ring-1 ring-white/25"
-              style={{ backgroundColor: palette.warm }}
-            />
-            <span
-              className="h-2 w-2 rounded-[2px] ring-1 ring-white/25"
-              style={{ backgroundColor: palette.cool }}
-            />
-            <span
-              className="h-2 w-2 rounded-[2px] ring-1 ring-white/25"
-              style={{ backgroundColor: palette.edge }}
-            />
-          </span>
+          <span aria-hidden="true" className="h-px w-8 bg-ink/25" />
         </div>
 
         <h2
           data-scene-heading
-          className="font-display text-[clamp(2.25rem,4.6vw,4.35rem)] leading-[0.92] tracking-tight text-ink will-change-transform"
+          className="font-display text-[clamp(2.15rem,3.95vw,3.55rem)] leading-[0.9] tracking-tight text-ink will-change-transform"
         >
           {scene.heading}
         </h2>
-        <div data-scene-copy className="mt-3 max-w-sm space-y-2.5 will-change-transform sm:mt-4 sm:space-y-3">
-          <p className="font-sans text-sm leading-relaxed text-muted sm:text-[1rem]">
+
+        <div
+          data-scene-copy
+          className="mt-4 max-w-[42ch] space-y-4 will-change-transform sm:mt-5"
+        >
+          <p className="text-pretty font-sans text-sm leading-[1.7] text-muted sm:text-[1.03125rem]">
             {scene.copy}
           </p>
-          <p className="border-l border-ink/20 pl-3 font-sans text-xs leading-relaxed text-ink/75">
-            <span className="mr-2 uppercase tracking-[0.14em] text-muted/75">
-              {scene.detailLabel}
-            </span>
-            <span>{scene.detailValue}</span>
-          </p>
+          <DottedItemsLine items={scene.items} />
         </div>
-        <p
-          data-scene-hint
-          className="mt-3.5 font-sans text-xs tracking-wide text-muted/90 will-change-transform sm:mt-5"
-        >
-          {palette.hint}
-        </p>
+
+        <div data-scene-hint className="mt-5 will-change-transform sm:mt-6">
+          <a
+            href="#photos"
+            className="inline-flex min-h-10 items-center justify-center rounded-[3px] border border-ink/22 bg-obsidian/60 px-5 font-sans text-xs font-medium tracking-wide text-ink transition-colors duration-150 hover:border-accent/70 hover:text-accent"
+          >
+            {palette.hint} →
+          </a>
+        </div>
       </div>
 
-      <div data-scene-surface className="will-change-transform">
-        {scene.id === 'tech' && (
-          <CodingSurface active={active} reducedMotion={reducedMotion} />
-        )}
-        {scene.id === 'gaming' && (
-          <GamingSurface reducedMotion={reducedMotion} />
-        )}
-        {scene.id === 'music' && (
-          <MusicSurface active={active} reducedMotion={reducedMotion} />
-        )}
-        {scene.id === 'photography' && (
-          <PhotographySurface reducedMotion={reducedMotion} />
-        )}
+      <div data-scene-surface className="min-w-0 will-change-transform md:col-span-6">
+        <PhotographySurface reducedMotion={reducedMotion} />
       </div>
     </div>
   )
@@ -1038,7 +1192,6 @@ export function ScrollScenes() {
         const inHint = hints[i + 1]
         const inSurface = surfaces[i + 1]
 
-        // 22% hold (subtle multi-speed depth drift), exit 22%-58%, enter 58%-94%, settle to 100%
         if (outIdx) tl.to(outIdx, { y: -14, duration: 0.22 }, i)
         if (outHeading) tl.to(outHeading, { y: -12, duration: 0.22 }, i)
         if (outCopy) tl.to(outCopy, { y: -8, duration: 0.22 }, i)
@@ -1109,7 +1262,6 @@ export function ScrollScenes() {
 
       tl.to({}, { duration: hold }, slices)
 
-      // Magnetic scroll-snapping coordinator (works with Lenis & native scroll)
       let snapTimerId = 0
       let fallbackTween: gsap.core.Tween | null = null
 
@@ -1214,7 +1366,7 @@ export function ScrollScenes() {
 
   if (reducedMotion) {
     return (
-      <div className="bg-base">
+      <div id="scenes" className="bg-base">
         {SCENES.map((scene) => (
           <section
             key={scene.id}
@@ -1239,6 +1391,7 @@ export function ScrollScenes() {
 
   return (
     <section
+      id="scenes"
       ref={sectionRef}
       data-testid="scroll-scenes"
       data-active-scene={SCENES[activeIndex]?.id ?? 'tech'}
@@ -1254,37 +1407,47 @@ export function ScrollScenes() {
         <div
           role="tablist"
           aria-label="Scenes"
-          className="relative z-20 flex shrink-0 items-center gap-4 pb-3 md:gap-6 md:pb-4"
+          className="relative z-20 flex shrink-0 items-center justify-between border-b border-ink/10 pb-0"
         >
-          {SCENES.map((scene, index) => {
-            const isActive = index === activeIndex
-            return (
-              <button
-                key={scene.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-label={`Jump to ${scene.heading} scene`}
-                onClick={() => scrollToScene(index)}
-                className={`group relative flex min-h-[40px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap py-1.5 font-sans text-xs tracking-wide transition-colors duration-200 ${
-                  isActive ? 'text-ink' : 'text-muted/65 hover:text-ink'
-                }`}
-              >
-                <span className="tabular-nums opacity-75">
-                  {scene.palette.indexLabel}
-                </span>
-                <span className="hidden sm:inline">{scene.heading}</span>
-                <span
-                  aria-hidden="true"
-                  className={`absolute inset-x-0 bottom-1 h-px transition-all duration-200 ${
-                    isActive
-                      ? 'scale-x-100 bg-accent opacity-100'
-                      : 'scale-x-0 bg-ink/40 opacity-0 group-hover:scale-x-100 group-hover:opacity-60'
+          <div className="flex items-center gap-5 sm:gap-8">
+            {SCENES.map((scene, index) => {
+              const isActive = index === activeIndex
+              return (
+                <button
+                  key={scene.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-label={`Jump to ${scene.heading} scene`}
+                  onClick={() => scrollToScene(index)}
+                  className={`group relative flex min-h-[40px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap py-2 font-sans text-xs tracking-wide transition-colors duration-200 ${
+                    isActive ? 'text-ink' : 'text-muted/85 hover:text-ink'
                   }`}
-                />
-              </button>
-            )
-          })}
+                >
+                  <span
+                    className={`font-display tabular-nums transition-colors ${
+                      isActive ? 'text-accent' : 'text-muted/85 group-hover:text-ink'
+                    }`}
+                  >
+                    {scene.palette.indexLabel}
+                  </span>
+                  <span className="hidden sm:inline">{scene.heading}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`absolute inset-x-0 -bottom-px h-px transition-all duration-200 ${
+                      isActive
+                        ? 'scale-x-100 bg-accent opacity-100'
+                        : 'scale-x-0 bg-ink/40 opacity-0 group-hover:scale-x-100 group-hover:opacity-60'
+                    }`}
+                  />
+                </button>
+              )
+            })}
+          </div>
+
+          <span className="hidden font-display text-xs tabular-nums tracking-[0.08em] text-muted/85 sm:inline">
+            {SCENES[activeIndex]?.palette.indexLabel ?? '01'} / 04
+          </span>
         </div>
 
         <div className="relative min-h-0 flex-1 w-full">

@@ -16,33 +16,33 @@ export const SCENE_PALETTES: readonly SceneFieldPalette[] = [
     id: 'tech',
     indexLabel: '01',
     hint: 'move cursor to trace nodes',
-    edge: '#FFB4B8',
+    edge: '#F4D4D6',
     warm: '#D71921',
-    cool: '#26060B',
+    cool: '#1E060A',
   },
   {
     id: 'gaming',
     indexLabel: '02',
     hint: 'drag the reticle',
-    edge: '#FFD8CC',
-    warm: '#E03E24',
-    cool: '#1C0D1E',
+    edge: '#F4E8E6',
+    warm: '#B81D2C',
+    cool: '#140910',
   },
   {
     id: 'music',
     indexLabel: '03',
     hint: 'scrub or tap to pulse',
-    edge: '#DCE4FF',
-    warm: '#4D6EFF',
-    cool: '#120B38',
+    edge: '#E6E2EE',
+    warm: '#8E2438',
+    cool: '#0E0D16',
   },
   {
     id: 'photography',
     indexLabel: '04',
     hint: 'open the photo archive',
-    edge: '#F4EFE6',
-    warm: '#C78946',
-    cool: '#1C1612',
+    edge: '#F4F4F0',
+    warm: '#7D6A56',
+    cool: '#12100E',
   },
 ] as const
 
@@ -167,8 +167,8 @@ void main(){
   float al=smoothstep(-.34,.22,f);
 
   vec3 baseDark=vec3(.0353,.0353,.0431);
-  vec3 tintDark=baseDark+b*.04;
-  vec3 col=mix(tintDark, mix(baseDark, inside, .34), al);
+  vec3 tintDark=baseDark+b*.03;
+  vec3 col=mix(tintDark, mix(baseDark, inside, .24), al);
 
   // Soft vertical edge vignette so top/bottom transition cleanly into #09090b sections
   float vFade=smoothstep(0.,.14,uv.y)*smoothstep(1.,.86,uv.y);

@@ -1,4 +1,3 @@
-import { useGSAP } from '@gsap/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gsap } from '../lib/gsap'
 import {
@@ -7,21 +6,29 @@ import {
   calculateSolarArcState,
   calculateWindBars,
   computeNetworkClockOrigin,
+  computeReelSettleTarget,
+  computeSnapReelStepPx,
   CONSTANTA_TIME_URL,
   CONSTANTA_WEATHER_URL,
   convertTemperature,
   EMPTY_WEATHER,
+  extractClockDigits,
   FALLBACK_TIME_TRACE_URL,
   formatConstantaClock,
   formatConstantaDate,
   formatFeelsLikeText,
   formatTemperatureParts,
+  getCanonicalReelPercent,
   getNextSecondTickDelayMs,
   getSyncedEpochMs,
   getWeatherLabel,
+  ODOMETER_REEL_DIGITS,
   parseCloudflareTraceTimestamp,
   parseTimeNowResponse,
   parseWeatherResponse,
+  REEL_CYCLE_SPAN_PERCENT,
+  REEL_DIGITS_PER_CYCLE,
+  REEL_STEP_PERCENT,
   resolveWeatherScene,
   type TemperatureUnit,
   type WeatherSnapshot,
@@ -31,13 +38,18 @@ import {
   WeatherConditionIcon,
 } from './WeatherConditionVisuals'
 
-const DUAL_REEL_DIGITS = [
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,
-] as const
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000
 const TIME_RESYNC_INTERVAL_MS = 5 * 60 * 1000
 
-export function ConstantaWeather() {
+interface ConstantaWeatherProps {
+  introPhase?: 'loading' | 'morphing' | 'done'
+  embedded?: boolean
+}
+
+export function ConstantaWeather({
+  introPhase = 'done',
+  embedded = false,
+}: ConstantaWeatherProps) {
   const clusterRef = useRef<HTMLDivElement>(null)
   const [weather, setWeather] = useState<WeatherSnapshot>(EMPTY_WEATHER)
   const [now, setNow] = useState<Date>(() => new Date())
@@ -47,18 +59,49 @@ export function ConstantaWeather() {
       : false,
   )
 
+  const isLoadingSpin = introPhase !== 'done' && !reducedMotion
+
   const [is12Hour, setIs12Hour] = useState<boolean>(false)
   const [tempUnit, setTempUnit] = useState<TemperatureUnit>('C')
   const prevClockDigitsRef = useRef<number[]>([])
   const hasMountedRef = useRef<boolean>(false)
+  const wasTempLoadingSpinRef = useRef<boolean>(isLoadingSpin)
+  const wasClockLoadingSpinRef = useRef<boolean>(isLoadingSpin)
   const periodWrapRef = useRef<HTMLSpanElement>(null)
   const periodInnerRef = useRef<HTMLSpanElement>(null)
   const periodMountedRef = useRef<boolean>(false)
   const periodTimelineRef = useRef<gsap.core.Timeline | null>(null)
   const tempUnitRef = useRef<HTMLSpanElement>(null)
+  const tempBtnRef = useRef<HTMLButtonElement>(null)
+  const clockBtnRef = useRef<HTMLButtonElement>(null)
   const feelsLikeRef = useRef<HTMLParagraphElement>(null)
   const tempUnitMountedRef = useRef<boolean>(false)
   const clockOriginRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const syncReelSteps = () => {
+      for (const btn of [tempBtnRef.current, clockBtnRef.current]) {
+        if (!btn) continue
+        const fontSizePx = Number.parseFloat(window.getComputedStyle(btn).fontSize)
+        const stepPx = computeSnapReelStepPx(fontSizePx)
+        btn.style.setProperty('--reel-step', `${stepPx}px`)
+      }
+    }
+
+    syncReelSteps()
+    void document.fonts.ready.then(syncReelSteps)
+
+    let ro: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined' && clusterRef.current) {
+      ro = new ResizeObserver(syncReelSteps)
+      ro.observe(clusterRef.current)
+    }
+    window.addEventListener('resize', syncReelSteps)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', syncReelSteps)
+    }
+  }, [])
 
   const getSyncedNow = useCallback(
     () =>
@@ -209,68 +252,125 @@ export function ConstantaWeather() {
   const activeTemperature = convertTemperature(weather.temperature, tempUnit)
   const tempDisplay = formatTemperatureParts(activeTemperature)
 
-  useGSAP(
-    () => {
-      const card = clusterRef.current
-      if (!card || !tempDisplay.available) return
-      const reels = Array.from(
-        card.querySelectorAll<HTMLElement>('[data-odometer-roll]'),
+  const startInfiniteSpin = useCallback((reels: HTMLElement[]) => {
+    reels.forEach((reel, index) => {
+      const tween = gsap.fromTo(
+        reel,
+        { y: 0, yPercent: 0 },
+        {
+          y: 0,
+          yPercent: -REEL_CYCLE_SPAN_PERCENT,
+          duration: 0.36 + (index % 3) * 0.04,
+          ease: 'none',
+          repeat: -1,
+          overwrite: true,
+        },
       )
+      tween.totalTime(index * 0.08)
+    })
+  }, [])
+
+  const settleReelsToDigits = useCallback(
+    (reels: HTMLElement[], digits: number[], fromZero: boolean) => {
       reels.forEach((reel, index) => {
-        const digit = Number(reel.dataset.odometerRoll ?? '0')
+        const digit = digits[index] ?? 0
+        const canonicalPercent = getCanonicalReelPercent(digit)
         if (reducedMotion) {
-          gsap.set(reel, { y: 0, yPercent: -digit * 5 })
+          gsap.killTweensOf(reel)
+          gsap.set(reel, { y: 0, yPercent: canonicalPercent })
           return
         }
-        const targetPercent = digit === 0 ? -50 : -digit * 5
+
+        const rawCurrent = fromZero
+          ? 0
+          : Number(gsap.getProperty(reel, 'yPercent')) || 0
+        const extraCycles = 1 + Math.floor(index / 3)
+        const { fromYPercent, targetYPercent } = computeReelSettleTarget(
+          rawCurrent,
+          digit,
+          extraCycles,
+        )
+
         gsap.fromTo(
           reel,
-          { y: 0, yPercent: 0 },
+          { y: 0, yPercent: fromYPercent },
           {
             y: 0,
-            yPercent: targetPercent,
-            delay: index * 0.035,
-            duration: 0.55,
-            ease: 'power2.out',
+            yPercent: targetYPercent,
+            delay: fromZero ? index * 0.035 : 0,
+            duration: fromZero ? 0.55 : 0.62 + index * 0.075,
+            ease: fromZero ? 'power2.out' : 'power3.out',
             overwrite: true,
             onComplete: () => {
-              if (digit === 0) {
-                gsap.set(reel, { yPercent: 0 })
-              }
+              gsap.set(reel, { yPercent: canonicalPercent })
             },
           },
         )
       })
     },
-    {
-      scope: clusterRef,
-      dependencies: [activeTemperature, tempUnit, reducedMotion, tempDisplay.available],
-    },
+    [reducedMotion],
   )
 
-  useEffect(() => {
-    if (!tempUnitMountedRef.current) {
-      tempUnitMountedRef.current = true
-      return
-    }
+  const animateTempMeta = useCallback(() => {
     if (reducedMotion) return
     const unitEl = tempUnitRef.current
     const feelsEl = feelsLikeRef.current
     if (unitEl) {
       gsap.fromTo(
         unitEl,
-        { y: 4, opacity: 0.35 },
-        { y: 0, opacity: 1, duration: 0.28, ease: 'power2.out', overwrite: true },
+        { opacity: 0.45 },
+        { opacity: 1, duration: 0.28, ease: 'power2.out', overwrite: true },
       )
     }
     if (feelsEl) {
       gsap.fromTo(
         feelsEl,
-        { y: 2, opacity: 0.35 },
-        { y: 0, opacity: 1, duration: 0.28, ease: 'power2.out', overwrite: true },
+        { opacity: 0.45 },
+        { opacity: 1, duration: 0.28, ease: 'power2.out', overwrite: true },
       )
     }
-  }, [tempUnit, reducedMotion])
+  }, [reducedMotion])
+
+  useEffect(() => {
+    const wasLoading = wasTempLoadingSpinRef.current
+    wasTempLoadingSpinRef.current = isLoadingSpin
+
+    if (!tempDisplay.available) return
+    const card = clusterRef.current
+    if (!card) return
+    const reels = Array.from(
+      card.querySelectorAll<HTMLElement>('[data-odometer-roll]'),
+    )
+    if (reels.length === 0) return
+
+    if (isLoadingSpin) {
+      startInfiniteSpin(reels)
+      return
+    }
+
+    const digits = reels.map((reel) => Number(reel.dataset.odometerRoll ?? '0'))
+    settleReelsToDigits(reels, digits, !wasLoading)
+    if (wasLoading) {
+      animateTempMeta()
+    }
+  }, [
+    activeTemperature,
+    tempUnit,
+    reducedMotion,
+    tempDisplay.available,
+    isLoadingSpin,
+    startInfiniteSpin,
+    settleReelsToDigits,
+    animateTempMeta,
+  ])
+
+  useEffect(() => {
+    if (!tempUnitMountedRef.current) {
+      tempUnitMountedRef.current = true
+      return
+    }
+    animateTempMeta()
+  }, [tempUnit, animateTempMeta])
 
   const handleToggleTempUnit = () => {
     setTempUnit((prev) => (prev === 'C' ? 'F' : 'C'))
@@ -279,7 +379,7 @@ export function ConstantaWeather() {
   const clockInfo = formatConstantaClock(now, is12Hour ? '12h' : '24h')
 
   const spinAllReels = useCallback(
-    (targetDigits: number[]) => {
+    (targetDigits: number[], fromZero = true) => {
       const card = clusterRef.current
       if (!card) return
       const reels = Array.from(
@@ -287,60 +387,45 @@ export function ConstantaWeather() {
       )
       if (reels.length === 0) return
 
-      reels.forEach((reel, index) => {
-        const digit = targetDigits[index] ?? 0
-        if (reducedMotion) {
-          gsap.set(reel, { y: 0, yPercent: -digit * 5 })
-          return
-        }
-        const targetPercent = digit === 0 ? -50 : -digit * 5
-        gsap.fromTo(
-          reel,
-          { y: 0, yPercent: 0 },
-          {
-            y: 0,
-            yPercent: targetPercent,
-            delay: index * 0.035,
-            duration: 0.55,
-            ease: 'power2.out',
-            overwrite: true,
-            onComplete: () => {
-              if (digit === 0) {
-                gsap.set(reel, { yPercent: 0 })
-              }
-            },
-          },
-        )
-      })
+      settleReelsToDigits(reels, targetDigits, fromZero)
       prevClockDigitsRef.current = [...targetDigits]
     },
-    [reducedMotion],
+    [settleReelsToDigits],
   )
 
   useEffect(() => {
     const card = clusterRef.current
-    const initialDigits = [
-      Number(clockInfo.hours[0] ?? '0'),
-      Number(clockInfo.hours[1] ?? '0'),
-      Number(clockInfo.minutes[0] ?? '0'),
-      Number(clockInfo.minutes[1] ?? '0'),
-      Number(clockInfo.seconds[0] ?? '0'),
-      Number(clockInfo.seconds[1] ?? '0'),
-    ]
-    // Run fraction-of-a-second odometer entrance spin once on initial load
-    spinAllReels(initialDigits)
+    if (card) {
+      const reels = Array.from(
+        card.querySelectorAll<HTMLElement>('[data-clock-reel]'),
+      )
+      if (isLoadingSpin) {
+        startInfiniteSpin(reels)
+      } else {
+        const initialDigits = extractClockDigits(
+          clockInfo.hours,
+          clockInfo.minutes,
+          clockInfo.seconds,
+        )
+        spinAllReels(initialDigits, true)
+      }
+    }
     hasMountedRef.current = true
     return () => {
       hasMountedRef.current = false
       if (card) {
-        gsap.killTweensOf(card.querySelectorAll('[data-clock-reel]'))
+        gsap.killTweensOf(card.querySelectorAll('[data-clock-reel], [data-odometer-roll]'))
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Decelerate continuously spinning clock reels onto live time when intro completes
   useEffect(() => {
-    if (!hasMountedRef.current) return
+    const wasLoading = wasClockLoadingSpinRef.current
+    wasClockLoadingSpinRef.current = isLoadingSpin
+    if (wasLoading === isLoadingSpin) return
+
     const card = clusterRef.current
     if (!card) return
     const reels = Array.from(
@@ -348,14 +433,32 @@ export function ConstantaWeather() {
     )
     if (reels.length === 0) return
 
-    const targetDigits = [
-      Number(clockInfo.hours[0] ?? '0'),
-      Number(clockInfo.hours[1] ?? '0'),
-      Number(clockInfo.minutes[0] ?? '0'),
-      Number(clockInfo.minutes[1] ?? '0'),
-      Number(clockInfo.seconds[0] ?? '0'),
-      Number(clockInfo.seconds[1] ?? '0'),
-    ]
+    if (isLoadingSpin) {
+      startInfiniteSpin(reels)
+      return
+    }
+
+    const latestInfo = formatConstantaClock(getSyncedNow(), is12Hour ? '12h' : '24h')
+    spinAllReels(
+      extractClockDigits(latestInfo.hours, latestInfo.minutes, latestInfo.seconds),
+      false,
+    )
+  }, [isLoadingSpin, is12Hour, getSyncedNow, startInfiniteSpin, spinAllReels])
+
+  useEffect(() => {
+    if (!hasMountedRef.current || isLoadingSpin) return
+    const card = clusterRef.current
+    if (!card) return
+    const reels = Array.from(
+      card.querySelectorAll<HTMLElement>('[data-clock-reel]'),
+    )
+    if (reels.length === 0) return
+
+    const targetDigits = extractClockDigits(
+      clockInfo.hours,
+      clockInfo.minutes,
+      clockInfo.seconds,
+    )
 
     const prev = prevClockDigitsRef.current
     reels.forEach((reel, index) => {
@@ -363,49 +466,67 @@ export function ConstantaWeather() {
       const prevDigit = prev[index] ?? nextDigit
 
       if (reducedMotion) {
-        gsap.set(reel, { y: 0, yPercent: -nextDigit * 5 })
+        gsap.set(reel, { y: 0, yPercent: getCanonicalReelPercent(nextDigit) })
         return
       }
 
       if (nextDigit === prevDigit) {
-        // Unchanged reel: lock firmly at current digit, preventing revert to 0
-        gsap.set(reel, { y: 0, yPercent: -nextDigit * 5 })
+        // Leave active settle/click odometer sweeps undisturbed across second ticks
+        if (gsap.isTweening(reel)) return
+        gsap.set(reel, { y: 0, yPercent: getCanonicalReelPercent(nextDigit) })
         return
       }
 
-      if (nextDigit < prevDigit) {
-        // Roll forward past 10th digit then reset to top digit
+      if (gsap.isTweening(reel)) {
+        const currentY = Number(gsap.getProperty(reel, 'yPercent')) || 0
+        const { fromYPercent, targetYPercent } = computeReelSettleTarget(
+          currentY,
+          nextDigit,
+          0,
+        )
         gsap.fromTo(
           reel,
-          { y: 0, yPercent: -prevDigit * 5 },
+          { y: 0, yPercent: fromYPercent },
           {
             y: 0,
-            yPercent: -(nextDigit + 10) * 5,
+            yPercent: targetYPercent,
             duration: 0.32,
             ease: 'power2.out',
             overwrite: true,
             onComplete: () => {
-              gsap.set(reel, { yPercent: -nextDigit * 5 })
+              gsap.set(reel, { yPercent: getCanonicalReelPercent(nextDigit) })
             },
           },
         )
-      } else {
-        gsap.fromTo(
-          reel,
-          { y: 0, yPercent: -prevDigit * 5 },
-          {
-            y: 0,
-            yPercent: -nextDigit * 5,
-            duration: 0.32,
-            ease: 'power2.out',
-            overwrite: true,
-          },
-        )
+        return
       }
+
+      const fromPercent = getCanonicalReelPercent(prevDigit)
+      const targetPercent =
+        nextDigit < prevDigit
+          ? -(nextDigit + REEL_DIGITS_PER_CYCLE) * REEL_STEP_PERCENT
+          : getCanonicalReelPercent(nextDigit)
+
+      gsap.fromTo(
+        reel,
+        { y: 0, yPercent: fromPercent },
+        {
+          y: 0,
+          yPercent: targetPercent,
+          duration: 0.32,
+          ease: 'power2.out',
+          overwrite: true,
+          onComplete: () => {
+            if (nextDigit < prevDigit) {
+              gsap.set(reel, { yPercent: getCanonicalReelPercent(nextDigit) })
+            }
+          },
+        },
+      )
     })
 
     prevClockDigitsRef.current = targetDigits
-  }, [clockInfo.hours, clockInfo.minutes, clockInfo.seconds, reducedMotion])
+  }, [clockInfo.hours, clockInfo.minutes, clockInfo.seconds, reducedMotion, isLoadingSpin])
 
   useEffect(() => {
     const wrap = periodWrapRef.current
@@ -501,15 +622,9 @@ export function ConstantaWeather() {
     const next12Hour = !is12Hour
     setIs12Hour(next12Hour)
     const nextInfo = formatConstantaClock(getSyncedNow(), next12Hour ? '12h' : '24h')
-    const nextDigits = [
-      Number(nextInfo.hours[0] ?? '0'),
-      Number(nextInfo.hours[1] ?? '0'),
-      Number(nextInfo.minutes[0] ?? '0'),
-      Number(nextInfo.minutes[1] ?? '0'),
-      Number(nextInfo.seconds[0] ?? '0'),
-      Number(nextInfo.seconds[1] ?? '0'),
-    ]
-    spinAllReels(nextDigits)
+    spinAllReels(
+      extractClockDigits(nextInfo.hours, nextInfo.minutes, nextInfo.seconds),
+    )
   }
 
   const conditionLabel = getWeatherLabel(weather.weatherCode)
@@ -543,20 +658,40 @@ export function ConstantaWeather() {
     <div
       ref={clusterRef}
       data-hero-weather
-      className="optical-glass optical-glass-interactive overflow-hidden rounded-card"
+      className={
+        embedded
+          ? 'relative w-full'
+          : 'editorial-plate editorial-plate-interactive overflow-hidden rounded-[4px]'
+      }
     >
-      <div className="relative z-10 grid grid-cols-2">
+      <div
+        className={`relative z-10 grid grid-cols-2 ${
+          embedded ? 'gap-x-7 gap-y-6 sm:gap-x-10 sm:gap-y-7' : ''
+        }`}
+      >
         {/* Top-left: Temperature & weather */}
         <div
           data-testid="constanta-temp-quadrant"
           data-weather-scene={weatherScene}
-          className="relative flex min-h-[146px] flex-col justify-between overflow-hidden border-b border-r border-ink/15 p-4 sm:min-h-[164px] sm:p-5"
+          className={`relative flex flex-col justify-between overflow-hidden ${
+            embedded
+              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              : 'min-h-[136px] border-b border-r border-ink/10 p-4 sm:min-h-[146px]'
+          }`}
         >
-          <WeatherBoxBackdrop
-            scene={weatherScene}
-            isDay={solar.isDay}
-            reducedMotion={reducedMotion}
-          />
+          <div
+            className={
+              embedded
+                ? 'pointer-events-none absolute inset-0 [mask-image:radial-gradient(54%_52%_at_50%_50%,black_0%,transparent_72%)]'
+                : 'contents'
+            }
+          >
+            <WeatherBoxBackdrop
+              scene={weatherScene}
+              isDay={solar.isDay}
+              reducedMotion={reducedMotion}
+            />
+          </div>
 
           <div className="relative z-10 flex items-center justify-between gap-2">
             <p className="font-sans text-xs text-muted">Temperature</p>
@@ -569,6 +704,7 @@ export function ConstantaWeather() {
 
           <div className="relative z-10 my-auto flex items-center justify-center py-2">
             <button
+              ref={tempBtnRef}
               type="button"
               data-testid="constanta-temp-toggle"
               onClick={handleToggleTempUnit}
@@ -577,7 +713,7 @@ export function ConstantaWeather() {
                   ? `Temperature: ${tempDisplay.isNegative ? '-' : ''}${tempDisplay.wholeDigits.join('')}.${tempDisplay.fractionDigits.join('')}°${tempUnit} (click to switch to ${tempUnit === 'C' ? 'Fahrenheit' : 'Celsius'})`
                   : `Temperature unavailable in °${tempUnit} (click to toggle unit)`
               }
-              className="group flex cursor-pointer items-baseline justify-center font-display text-[clamp(1.35rem,6.4vw,1.85rem)] leading-none tabular-nums text-ink transition-opacity hover:opacity-90 sm:text-[clamp(1.85rem,3vw,2.45rem)]"
+              className="group flex cursor-pointer items-center justify-center font-display text-[clamp(1.35rem,6.4vw,1.85rem)] leading-none tabular-nums text-ink transition-opacity hover:opacity-90 sm:text-[clamp(1.85rem,3vw,2.45rem)]"
             >
               {tempDisplay.available ? (
                 <>
@@ -585,7 +721,10 @@ export function ConstantaWeather() {
                     {`${tempDisplay.isNegative ? '-' : ''}${tempDisplay.wholeDigits.join('')}.${tempDisplay.fractionDigits.join('')}°${tempUnit}`}
                   </span>
                   {tempDisplay.isNegative && (
-                    <span aria-hidden="true" className="shrink-0">
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-[var(--reel-step,1em)] shrink-0 items-center leading-none"
+                    >
                       −
                     </span>
                   )}
@@ -593,16 +732,16 @@ export function ConstantaWeather() {
                     <span
                       key={`whole-${index}`}
                       aria-hidden="true"
-                      className="relative inline-block h-[1em] w-[0.58em] shrink-0 overflow-hidden font-display"
+                      className="relative inline-block h-[var(--reel-step,1em)] w-[0.58em] shrink-0 overflow-hidden font-display"
                     >
                       <span
                         data-odometer-roll={digit}
                         className="flex flex-col will-change-transform"
                       >
-                        {DUAL_REEL_DIGITS.map((n, i) => (
+                        {ODOMETER_REEL_DIGITS.map((n, i) => (
                           <span
                             key={i}
-                            className="flex h-[1em] items-center justify-center leading-none"
+                            className="flex h-[var(--reel-step,1em)] shrink-0 items-center justify-center leading-none"
                           >
                             {n}
                           </span>
@@ -610,23 +749,26 @@ export function ConstantaWeather() {
                       </span>
                     </span>
                   ))}
-                  <span aria-hidden="true" className="shrink-0">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-[var(--reel-step,1em)] shrink-0 items-center leading-none"
+                  >
                     .
                   </span>
                   {tempDisplay.fractionDigits.map((digit, index) => (
                     <span
                       key={`frac-${index}`}
                       aria-hidden="true"
-                      className="relative inline-block h-[1em] w-[0.58em] shrink-0 overflow-hidden font-display"
+                      className="relative inline-block h-[var(--reel-step,1em)] w-[0.58em] shrink-0 overflow-hidden font-display"
                     >
                       <span
                         data-odometer-roll={digit}
                         className="flex flex-col will-change-transform"
                       >
-                        {DUAL_REEL_DIGITS.map((n, i) => (
+                        {ODOMETER_REEL_DIGITS.map((n, i) => (
                           <span
                             key={i}
-                            className="flex h-[1em] items-center justify-center leading-none"
+                            className="flex h-[var(--reel-step,1em)] shrink-0 items-center justify-center leading-none"
                           >
                             {n}
                           </span>
@@ -638,13 +780,15 @@ export function ConstantaWeather() {
                     ref={tempUnitRef}
                     data-testid="constanta-temp-unit"
                     aria-hidden="true"
-                    className="ml-0.5 inline-block shrink-0 will-change-transform"
+                    className="ml-0.5 inline-flex h-[var(--reel-step,1em)] shrink-0 items-center leading-none"
                   >
                     °{tempUnit}
                   </span>
                 </>
               ) : (
-                <span>--.-°{tempUnit}</span>
+                <span className="inline-flex h-[var(--reel-step,1em)] items-center leading-none">
+                  --.-°{tempUnit}
+                </span>
               )}
             </button>
           </div>
@@ -664,10 +808,16 @@ export function ConstantaWeather() {
         </div>
 
         {/* Top-right: Moon phase */}
-        <div className="flex min-h-[146px] flex-col justify-between border-b border-ink/15 p-4 sm:min-h-[164px] sm:p-5">
+        <div
+          className={`flex flex-col justify-between ${
+            embedded
+              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              : 'min-h-[136px] border-b border-ink/10 p-4 sm:min-h-[146px]'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <p className="font-sans text-xs text-muted">Moon phase</p>
-            <p className="font-sans text-xs tabular-nums text-muted">
+            <p className="font-sans text-xs tabular-nums text-ink/75">
               {moon.illuminationPercent}% lit
             </p>
           </div>
@@ -728,12 +878,18 @@ export function ConstantaWeather() {
         </div>
 
         {/* Bottom-left: Solar horizon arc (Sunrise & Sunset) */}
-        <div className="flex min-h-[146px] flex-col justify-between border-r border-ink/15 p-4 sm:min-h-[164px] sm:p-5">
+        <div
+          className={`flex flex-col justify-between ${
+            embedded
+              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              : 'min-h-[136px] border-r border-ink/10 p-4 sm:min-h-[146px]'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="font-sans text-xs text-muted">
               {solar.isDay ? 'Daylight' : 'Night'}
             </span>
-            <span className="truncate font-sans text-xs tabular-nums text-muted">
+            <span className="truncate font-sans text-xs tabular-nums text-ink/75">
               {solar.countdownLabel}
             </span>
           </div>
@@ -836,31 +992,38 @@ export function ConstantaWeather() {
         </div>
 
         {/* Bottom-right: Constanța local time & wind */}
-        <div className="flex min-h-[146px] flex-col justify-between p-4 sm:min-h-[164px] sm:p-5">
+        <div
+          className={`flex flex-col justify-between ${
+            embedded
+              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              : 'min-h-[136px] p-4 sm:min-h-[146px]'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <p className="font-sans text-xs text-muted">Constanța</p>
-            <p className="font-sans text-xs text-muted">RO</p>
+            <p className="font-sans text-xs font-medium tracking-[0.06em] text-accent">RO</p>
           </div>
 
           <div className="my-auto flex flex-col items-center justify-center gap-2 py-1.5">
             <button
+              ref={clockBtnRef}
               type="button"
               data-testid="constanta-clock"
               onClick={handleToggleClockFormat}
               aria-label={`Constanța time: ${clockInfo.fullLabel} (${
                 is12Hour ? '12-hour AM/PM' : '24-hour military'
               }, click to toggle format)`}
-              className="group flex cursor-pointer items-baseline justify-center font-display text-[clamp(1.05rem,4.6vw,1.45rem)] leading-none tabular-nums text-ink transition-opacity hover:opacity-90 sm:text-[clamp(1.35rem,2.3vw,1.9rem)]"
+              className="group flex cursor-pointer items-center justify-center font-display text-[clamp(1.05rem,4.6vw,1.45rem)] leading-none tabular-nums text-ink transition-opacity hover:opacity-90 sm:text-[clamp(1.35rem,2.3vw,1.9rem)]"
             >
               <span className="sr-only">{clockInfo.fullLabel}</span>
-              <div className="flex items-baseline">
+              <div className="flex items-center">
                 {clockSlots.map((slot) => {
                   if (slot.isColon) {
                     return (
                       <span
                         key={slot.key}
                         aria-hidden="true"
-                        className="mx-0.5 shrink-0 select-none text-ink/70"
+                        className="mx-0.5 inline-flex h-[var(--reel-step,1em)] shrink-0 items-center leading-none select-none text-ink/70"
                       >
                         :
                       </span>
@@ -870,17 +1033,17 @@ export function ConstantaWeather() {
                     <span
                       key={slot.key}
                       aria-hidden="true"
-                      className="relative inline-block h-[1em] w-[0.58em] shrink-0 overflow-hidden font-display select-none"
+                      className="relative inline-block h-[var(--reel-step,1em)] w-[0.58em] shrink-0 overflow-hidden font-display select-none"
                     >
                       <span
                         data-clock-reel={slot.reelIndex}
                         data-clock-digit={slot.digit}
                         className="flex flex-col will-change-transform"
                       >
-                        {DUAL_REEL_DIGITS.map((n, i) => (
+                        {ODOMETER_REEL_DIGITS.map((n, i) => (
                           <span
                             key={i}
-                            className="flex h-[1em] items-center justify-center leading-none"
+                            className="flex h-[var(--reel-step,1em)] shrink-0 items-center justify-center leading-none"
                           >
                             {n}
                           </span>
@@ -896,7 +1059,7 @@ export function ConstantaWeather() {
                 data-visible={is12Hour ? 'true' : 'false'}
                 aria-hidden={!is12Hour}
                 style={{ width: 0, marginLeft: 0, opacity: 0 }}
-                className="inline-flex shrink-0 items-baseline overflow-hidden whitespace-nowrap font-display text-[11px] font-medium tracking-tight text-muted/90 select-none transition-colors group-hover:text-ink sm:text-xs"
+                className="inline-flex shrink-0 self-end pb-[0.2em] items-baseline overflow-hidden whitespace-nowrap font-display text-[11px] font-medium tracking-tight text-muted/90 select-none transition-colors group-hover:text-ink sm:text-xs"
               >
                 <span
                   ref={periodInnerRef}
@@ -915,7 +1078,7 @@ export function ConstantaWeather() {
               <span className="font-sans text-[11px] text-muted sm:text-xs">
                 {dateInfo.weekday}
               </span>
-              <span aria-hidden="true" className="text-[11px] text-ink/30">
+              <span aria-hidden="true" className="text-[11px] text-accent/80">
                 ·
               </span>
               <span className="font-display text-xs tabular-nums text-ink/85 sm:text-sm">
