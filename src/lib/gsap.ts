@@ -15,4 +15,8 @@ gsap.registerPlugin(
   InertiaPlugin,
 )
 
+ScrollTrigger.config({
+  ignoreMobileResize: true,
+})
+
 export { Draggable, Flip, gsap, InertiaPlugin, ScrollTrigger, SplitText }

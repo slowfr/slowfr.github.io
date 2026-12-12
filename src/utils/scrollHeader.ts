@@ -2,6 +2,64 @@ export const SCENE_IDS = ['tech', 'gaming', 'music', 'photography'] as const
 export type SceneId = (typeof SCENE_IDS)[number]
 
 export const SCENE_HOLD_DURATION = 0.65
+export const DESKTOP_SCENE_DISTANCE_FACTOR = 0.34
+export const DESKTOP_SCENE_DISTANCE_MAX_PX = 300
+export const TOUCH_SCENE_DISTANCE_FACTOR = 1.52
+export const TOUCH_MIN_SCENE_DISTANCE_PX = 520
+
+export function isTouchOrCoarsePointer(
+  coarseMatches: boolean,
+  maxTouchPoints: number,
+): boolean {
+  return Boolean(coarseMatches) || (Number.isFinite(maxTouchPoints) && maxTouchPoints > 0)
+}
+
+export function detectTouchOrCoarseDevice(): boolean {
+  if (typeof window === 'undefined') return false
+  const coarseMatches =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches
+  const touchPoints =
+    typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0
+  return isTouchOrCoarsePointer(coarseMatches, touchPoints)
+}
+
+export function resolveSceneScrollContainerHeight(
+  clientHeight: number | null | undefined,
+  innerHeight: number,
+): number {
+  if (typeof clientHeight === 'number' && Number.isFinite(clientHeight) && clientHeight > 0) {
+    return Math.round(clientHeight)
+  }
+  return Number.isFinite(innerHeight) && innerHeight > 0 ? Math.round(innerHeight) : 0
+}
+
+export function computeScenePinDistance(
+  sceneCount: number,
+  viewportHeight: number,
+  isTouchDevice: boolean,
+): number {
+  if (
+    !Number.isFinite(sceneCount) ||
+    !Number.isFinite(viewportHeight) ||
+    sceneCount <= 0 ||
+    viewportHeight <= 0
+  ) {
+    return 0
+  }
+
+  const perScene = isTouchDevice
+    ? Math.max(
+        TOUCH_MIN_SCENE_DISTANCE_PX,
+        Math.round(viewportHeight * TOUCH_SCENE_DISTANCE_FACTOR),
+      )
+    : Math.min(
+        DESKTOP_SCENE_DISTANCE_MAX_PX,
+        Math.round(viewportHeight * DESKTOP_SCENE_DISTANCE_FACTOR),
+      )
+
+  return sceneCount * perScene
+}
 
 export type StickyHeaderLabel = 'slowframes' | SceneId | 'photos'
 

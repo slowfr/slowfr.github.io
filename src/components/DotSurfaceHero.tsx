@@ -11,6 +11,13 @@ import {
   projectPoint,
   type HeroRipple,
 } from '../utils/canvasMath'
+import { isTouchOrCoarsePointer } from '../utils/scrollHeader'
+import {
+  clearTelemetryParticlePool,
+  createTelemetryParticlePool,
+  spawnRandomSpreadBurst,
+  stepTelemetryParticlePool,
+} from '../utils/telemetryField'
 import { ConstantaWeather } from './ConstantaWeather'
 import { LanyardPresence } from './LanyardPresence'
 import { SocialGlassDock } from './SocialGlassDock'
@@ -35,6 +42,7 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
   const rootRef = useRef<HTMLElement>(null)
   const bgWrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const fieldCanvasRef = useRef<HTMLCanvasElement>(null)
   const titleWrapRef = useRef<HTMLDivElement>(null)
   const nameZeroRef = useRef<HTMLSpanElement>(null)
   const nameOneRef = useRef<HTMLSpanElement>(null)
@@ -48,6 +56,8 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
   const introPhaseRef = useRef<IntroPhase>(introPhase)
   const cameFromIntroRef = useRef<boolean>(introPhase === 'loading')
   const shouldRevealHero = introPhase !== 'loading'
+  const hasTriggeredBurstRef = useRef<boolean>(false)
+  const triggerHeroBurstRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     introPhaseRef.current = introPhase
@@ -479,6 +489,295 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     }
   }, [reducedMotion])
 
+  // Dramatic unattached free-spread particle burst with reusable typed pool & visibility pause
+  useEffect(() => {
+    const root = rootRef.current
+    const fieldCanvas = fieldCanvasRef.current
+    if (!root || !fieldCanvas) return
+
+    const ctx = fieldCanvas.getContext('2d')
+    if (!ctx) return
+
+    const pool = createTelemetryParticlePool()
+
+    const setCanvasState = (active: boolean, paused: boolean, count: number) => {
+      const nextActive = active ? 'true' : 'false'
+      const nextPaused = paused ? 'true' : 'false'
+      const nextCount = String(count)
+      if (fieldCanvas.dataset.active !== nextActive) {
+        fieldCanvas.dataset.active = nextActive
+      }
+      if (fieldCanvas.dataset.paused !== nextPaused) {
+        fieldCanvas.dataset.paused = nextPaused
+      }
+      if (fieldCanvas.dataset.count !== nextCount) {
+        fieldCanvas.dataset.count = nextCount
+      }
+    }
+
+    if (reducedMotion) {
+      triggerHeroBurstRef.current = null
+      clearTelemetryParticlePool(pool)
+      ctx.clearRect(0, 0, fieldCanvas.width, fieldCanvas.height)
+      setCanvasState(false, false, 0)
+      return () => {
+        setCanvasState(false, false, 0)
+      }
+    }
+
+    let width = 1
+    let height = 1
+    let dpr = 1
+    let rafId = 0
+    let lastTime = performance.now()
+    let isInView = true
+    let isTabVisible = !document.hidden
+
+    const syncMetrics = () => {
+      const rect = root.getBoundingClientRect()
+      width = Math.max(1, Math.round(rect.width))
+      height = Math.max(1, Math.round(rect.height))
+      dpr = Math.min(2, window.devicePixelRatio || 1)
+      const targetW = Math.round(width * dpr)
+      const targetH = Math.round(height * dpr)
+      if (fieldCanvas.width !== targetW || fieldCanvas.height !== targetH) {
+        fieldCanvas.width = targetW
+        fieldCanvas.height = targetH
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
+
+    const BONE_STYLE = '#f4f4f0'
+    const ACCENT_STYLE = '#d71921'
+
+    const renderParticles = () => {
+      ctx.clearRect(0, 0, width, height)
+      ctx.lineCap = 'round'
+
+      const cap = pool.capacity
+      const activeArr = pool.active
+      const kindArr = pool.kind
+      const alphaArr = pool.alpha
+      const xArr = pool.x
+      const yArr = pool.y
+      const prevXArr = pool.prevX
+      const prevYArr = pool.prevY
+      const vxArr = pool.vx
+      const vyArr = pool.vy
+      const lenArr = pool.length
+      const thickArr = pool.thickness
+
+      for (let i = 0; i < cap; i += 1) {
+        if (activeArr[i] === 0) continue
+        const a = alphaArr[i]
+        if (a <= 0.005) continue
+
+        const x = xArr[i]
+        const y = yArr[i]
+        const kind = kindArr[i]
+        const thick = thickArr[i]
+
+        if (kind === 2) {
+          ctx.globalAlpha = a
+          ctx.fillStyle = BONE_STYLE
+          ctx.fillRect(x - thick * 0.5, y - thick * 0.5, thick, thick)
+          continue
+        }
+
+        const vx = vxArr[i]
+        const vy = vyArr[i]
+        const speed = Math.hypot(vx, vy)
+        let ux = 1
+        let uy = 0
+        if (speed > 2) {
+          ux = vx / speed
+          uy = vy / speed
+        } else {
+          const dx = x - prevXArr[i]
+          const dy = y - prevYArr[i]
+          const d = Math.hypot(dx, dy)
+          if (d > 0.05) {
+            ux = dx / d
+            uy = dy / d
+          }
+        }
+
+        const baseLen = lenArr[i]
+        const streakLen = Math.min(54, baseLen + speed * 0.036)
+        const strokeColor = kind === 1 ? ACCENT_STYLE : BONE_STYLE
+        ctx.strokeStyle = strokeColor
+
+        if (speed > 260 && a > 0.14) {
+          ctx.globalAlpha = a * 0.28
+          ctx.lineWidth = thick * 0.72
+          ctx.beginPath()
+          ctx.moveTo(x - ux * streakLen * 1.75, y - uy * streakLen * 1.75)
+          ctx.lineTo(x - ux * streakLen * 0.55, y - uy * streakLen * 0.55)
+          ctx.stroke()
+        }
+
+        ctx.globalAlpha = a
+        ctx.lineWidth = thick
+        ctx.beginPath()
+        ctx.moveTo(x - ux * streakLen, y - uy * streakLen)
+        ctx.lineTo(x, y)
+        ctx.stroke()
+      }
+
+      ctx.globalAlpha = 1
+    }
+
+    const canAnimate = () => isInView && isTabVisible
+
+    const pauseLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+      setCanvasState(pool.activeCount > 0, pool.activeCount > 0, pool.activeCount)
+    }
+
+    const loop = (nowTime: number) => {
+      if (!canAnimate()) {
+        pauseLoop()
+        return
+      }
+
+      const rawDt = (nowTime - lastTime) / 1000
+      lastTime = nowTime
+      const dt = Math.min(0.05, Math.max(0, rawDt))
+
+      const remaining = stepTelemetryParticlePool(pool, dt, width, height)
+      renderParticles()
+
+      if (remaining === 0) {
+        ctx.clearRect(0, 0, width, height)
+        setCanvasState(false, false, 0)
+        rafId = 0
+        return
+      }
+
+      rafId = window.requestAnimationFrame(loop)
+    }
+
+    const ensureRunning = () => {
+      if (!canAnimate()) {
+        pauseLoop()
+        return
+      }
+      setCanvasState(pool.activeCount > 0, false, pool.activeCount)
+      if (rafId !== 0) return
+      lastTime = performance.now()
+      rafId = window.requestAnimationFrame(loop)
+    }
+
+    triggerHeroBurstRef.current = () => {
+      syncMetrics()
+
+      const rootRect = root.getBoundingClientRect()
+      const titleRect = titleWrapRef.current?.getBoundingClientRect()
+      const originX =
+        titleRect && width >= 1024
+          ? Math.min(
+              width * 0.45,
+              titleRect.left - rootRect.left + titleRect.width * 0.56,
+            )
+          : width * 0.5
+      const originY = titleRect
+        ? Math.max(height * 0.24, titleRect.bottom - rootRect.top + 18)
+        : height * 0.44
+
+      const coarse = isTouchOrCoarsePointer(
+        window.matchMedia('(pointer: coarse)').matches,
+        navigator.maxTouchPoints || 0,
+      )
+
+      const spawned = spawnRandomSpreadBurst(pool, {
+        width,
+        height,
+        originX,
+        originY,
+        isCoarsePointer: coarse,
+      })
+      if (spawned > 0) {
+        ensureRunning()
+      }
+    }
+
+    syncMetrics()
+    setCanvasState(false, false, 0)
+
+    let resizeObserver: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(syncMetrics)
+      resizeObserver.observe(root)
+    }
+
+    let intersectionObserver: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0]
+          if (!entry) return
+          const nextInView = entry.isIntersecting
+          if (nextInView === isInView) return
+          isInView = nextInView
+          if (isInView && pool.activeCount > 0) {
+            ensureRunning()
+          } else if (!isInView) {
+            pauseLoop()
+          }
+        },
+        { threshold: 0.01 },
+      )
+      intersectionObserver.observe(root)
+    }
+
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden
+      if (isTabVisible && pool.activeCount > 0) {
+        ensureRunning()
+      } else if (!isTabVisible) {
+        pauseLoop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('resize', syncMetrics)
+
+    return () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+      }
+      resizeObserver?.disconnect()
+      intersectionObserver?.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('resize', syncMetrics)
+      triggerHeroBurstRef.current = null
+      clearTelemetryParticlePool(pool)
+      ctx.clearRect(0, 0, fieldCanvas.width, fieldCanvas.height)
+      setCanvasState(false, false, 0)
+    }
+  }, [reducedMotion])
+
+  useEffect(() => {
+    if (reducedMotion || introPhase !== 'done' || hasTriggeredBurstRef.current) {
+      return
+    }
+    hasTriggeredBurstRef.current = true
+    let rafA = 0
+    let rafB = 0
+    rafA = window.requestAnimationFrame(() => {
+      rafB = window.requestAnimationFrame(() => {
+        triggerHeroBurstRef.current?.()
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(rafA)
+      window.cancelAnimationFrame(rafB)
+    }
+  }, [introPhase, reducedMotion])
+
   // Entrance timeline (waits for IntroLoader morph when active)
   useGSAP(
     () => {
@@ -839,6 +1138,13 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         <div className="editorial-grain pointer-events-none absolute inset-0 z-[3]" />
       </div>
 
+      <canvas
+        ref={fieldCanvasRef}
+        data-testid="hero-telemetry-field"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+      />
+
       <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pt-20 pb-10 md:px-12 md:pt-24 md:pb-14">
         <div ref={titleWrapRef} className="min-w-0">
           <h1 className="m-0">
@@ -937,7 +1243,7 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
 
           <div ref={weatherWrapRef} className="flex min-w-0 flex-col gap-6 lg:col-span-6">
             <ConstantaWeather introPhase={introPhase} embedded />
-            <LanyardPresence embedded />
+            <LanyardPresence introPhase={introPhase} embedded />
           </div>
         </div>
       </div>

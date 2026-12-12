@@ -209,5 +209,128 @@ export function computeMagneticSceneSnapTarget({
   return Math.round(nearestY)
 }
 
+export interface TouchDirectionalSceneSnapParams extends MagneticSceneSnapParams {
+  gestureStartScrollY: number
+}
+
+export function computeTouchDirectionalSceneSnapTarget({
+  scrollY,
+  gestureStartScrollY,
+  start,
+  end,
+  viewportHeight,
+  sceneCount,
+  holdDuration,
+  tolerance = 2,
+}: TouchDirectionalSceneSnapParams): number | null {
+  if (
+    sceneCount <= 1 ||
+    end <= start ||
+    viewportHeight <= 0 ||
+    !Number.isFinite(scrollY) ||
+    !Number.isFinite(gestureStartScrollY)
+  ) {
+    return null
+  }
+
+  const entryLead = Math.min(start, viewportHeight * 0.42)
+  const slices = sceneCount - 1
+  const total = slices + holdDuration
+  const span = end - start
+  const anchorStep = span / total
+  const anchors: number[] = []
+  for (let i = 0; i < sceneCount; i += 1) {
+    anchors.push(start + span * (i / total))
+  }
+
+  const lastSceneY = anchors[slices]
+  const exitThreshold = lastSceneY + (end - lastSceneY) * 0.55
+
+  if (scrollY < start - entryLead || scrollY > exitThreshold) {
+    return null
+  }
+
+  const nearestIndexFor = (y: number): number => {
+    let bestIdx = 0
+    let bestDist = Infinity
+    for (let i = 0; i < anchors.length; i += 1) {
+      const d = Math.abs(y - anchors[i])
+      if (d < bestDist) {
+        bestDist = d
+        bestIdx = i
+      }
+    }
+    return bestIdx
+  }
+
+  const startIdx = nearestIndexFor(gestureStartScrollY)
+  const currentNearestIdx = nearestIndexFor(scrollY)
+  const delta = scrollY - gestureStartScrollY
+  const escapeThreshold = Math.max(44, viewportHeight * 0.06)
+
+  // Allow free exit upward out of the first scene back to the hero.
+  if (
+    gestureStartScrollY <= anchors[0] + anchorStep * 0.25 &&
+    delta <= -escapeThreshold &&
+    scrollY < anchors[0] + 12
+  ) {
+    return null
+  }
+
+  // Allow free exit downward past the last scene into the gallery.
+  if (
+    gestureStartScrollY >= lastSceneY - anchorStep * 0.25 &&
+    delta >= escapeThreshold &&
+    scrollY > lastSceneY - 12
+  ) {
+    return null
+  }
+
+  let targetY: number
+
+  if (gestureStartScrollY < start - entryLead) {
+    // Entering ScrollScenes from the hero: settle cleanly onto scene 0 unless intentionally scrolled deeper.
+    const targetIdx =
+      scrollY <= anchors[0] + anchorStep * 0.85
+        ? 0
+        : scrollY <= anchors[0] + anchorStep * 1.65
+          ? Math.min(slices, 1)
+          : currentNearestIdx
+    targetY = anchors[targetIdx]
+  } else if (gestureStartScrollY > exitThreshold) {
+    // Returning upward from #photos: settle onto the final scene unless scrolled much higher.
+    const targetIdx =
+      scrollY >= lastSceneY - anchorStep * 0.85
+        ? slices
+        : scrollY >= lastSceneY - anchorStep * 1.65
+          ? Math.max(0, slices - 1)
+          : currentNearestIdx
+    targetY = anchors[targetIdx]
+  } else {
+    const stepTrigger = Math.min(72, Math.max(32, anchorStep * 0.055))
+    if (Math.abs(delta) < stepTrigger) {
+      targetY = anchors[currentNearestIdx]
+    } else if (delta > 0) {
+      const singleStepIdx = Math.min(slices, startIdx + 1)
+      const targetIdx =
+        scrollY <= anchors[startIdx] + anchorStep * 1.65
+          ? singleStepIdx
+          : currentNearestIdx
+      targetY = anchors[targetIdx]
+    } else {
+      const singleStepIdx = Math.max(0, startIdx - 1)
+      const targetIdx =
+        scrollY >= anchors[startIdx] - anchorStep * 1.65
+          ? singleStepIdx
+          : currentNearestIdx
+      targetY = anchors[targetIdx]
+    }
+  }
+
+  const rounded = Math.round(targetY)
+  if (Math.abs(scrollY - rounded) <= tolerance) return null
+  return rounded
+}
+
 
 

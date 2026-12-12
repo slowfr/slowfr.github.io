@@ -14,12 +14,18 @@ import {
 import {
   computeMagneticSceneSnapTarget,
   computeMusicBarLevel,
+  computeTouchDirectionalSceneSnapTarget,
   HERO_CANVAS_CONFIG,
   mixRgb,
   seedCodingNodes,
   type CodingNodeSeed,
 } from '../utils/canvasMath'
-import { SCENE_HOLD_DURATION } from '../utils/scrollHeader'
+import {
+  computeScenePinDistance,
+  detectTouchOrCoarseDevice,
+  resolveSceneScrollContainerHeight,
+  SCENE_HOLD_DURATION,
+} from '../utils/scrollHeader'
 
 interface SceneSpec {
   id: 'tech' | 'gaming' | 'music' | 'photography'
@@ -1079,8 +1085,16 @@ export function ScrollScenes() {
   const scrollTriggerRef = useRef<ScrollTrigger | null>(null)
   const targetProgressRef = useRef(0)
   const isMagneticSnappingRef = useRef(false)
+  const isTouchingRef = useRef(false)
+  const gestureStartScrollYRef = useRef(0)
+  const lastInputTypeRef = useRef<'touch' | 'wheel'>(
+    detectTouchOrCoarseDevice() ? 'touch' : 'wheel',
+  )
   const scheduleMagneticCheckRef = useRef<(() => void) | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() =>
+    detectTouchOrCoarseDevice(),
+  )
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -1095,6 +1109,42 @@ export function ScrollScenes() {
     return () => mql.removeEventListener('change', onChange)
   }, [])
 
+  useEffect(() => {
+    const coarseMql = window.matchMedia('(pointer: coarse)')
+    let orientTimerId = 0
+
+    const syncInputCapabilities = () => {
+      const nextTouch = detectTouchOrCoarseDevice()
+      setIsTouchDevice((prev) => {
+        if (prev !== nextTouch) {
+          lastInputTypeRef.current = nextTouch ? 'touch' : 'wheel'
+        }
+        return nextTouch
+      })
+    }
+
+    const onOrientationChange = () => {
+      syncInputCapabilities()
+      if (orientTimerId !== 0) window.clearTimeout(orientTimerId)
+      orientTimerId = window.setTimeout(() => {
+        orientTimerId = 0
+        ScrollTrigger.refresh()
+      }, 150)
+    }
+
+    syncInputCapabilities()
+    coarseMql.addEventListener('change', syncInputCapabilities)
+    window.addEventListener('resize', syncInputCapabilities, { passive: true })
+    window.addEventListener('orientationchange', onOrientationChange, { passive: true })
+
+    return () => {
+      if (orientTimerId !== 0) window.clearTimeout(orientTimerId)
+      coarseMql.removeEventListener('change', syncInputCapabilities)
+      window.removeEventListener('resize', syncInputCapabilities)
+      window.removeEventListener('orientationchange', onOrientationChange)
+    }
+  }, [])
+
   const scrollToScene = useCallback((index: number) => {
     const st = scrollTriggerRef.current
     if (!st) return
@@ -1105,18 +1155,21 @@ export function ScrollScenes() {
 
     const lenis = getLenis()
     isMagneticSnappingRef.current = true
+    gestureStartScrollYRef.current = targetY
     if (lenis) {
       lenis.scrollTo(targetY, {
         duration: 0.5,
         easing: (t) => 1 - Math.pow(1 - t, 3),
         onComplete: () => {
           isMagneticSnappingRef.current = false
+          gestureStartScrollYRef.current = targetY
         },
       })
     } else {
       window.scrollTo({ top: targetY, behavior: 'smooth' })
       window.setTimeout(() => {
         isMagneticSnappingRef.current = false
+        gestureStartScrollYRef.current = targetY
       }, 450)
     }
   }, [])
@@ -1157,6 +1210,9 @@ export function ScrollScenes() {
         y: 0,
       })
 
+      const getStableViewportHeight = () =>
+        resolveSceneScrollContainerHeight(section.clientHeight, window.innerHeight)
+
       const tl = gsap.timeline({
         defaults: { ease: 'none', duration: 1 },
         scrollTrigger: {
@@ -1164,7 +1220,11 @@ export function ScrollScenes() {
           trigger: section,
           start: 'top top',
           end: () =>
-            `+=${SCENES.length * Math.min(300, Math.round(window.innerHeight * 0.34))}`,
+            `+=${computeScenePinDistance(
+              SCENES.length,
+              getStableViewportHeight(),
+              isTouchDevice,
+            )}`,
           pin: true,
           scrub: 0.25,
           anticipatePin: 1,
@@ -1283,7 +1343,7 @@ export function ScrollScenes() {
 
       const runMagneticCheck = () => {
         const st = tl.scrollTrigger
-        if (!st || isMagneticSnappingRef.current) return
+        if (!st || isMagneticSnappingRef.current || isTouchingRef.current) return
 
         const lenis = getLenis()
         if (lenis && Math.abs(lenis.velocity) > 0.35) {
@@ -1292,38 +1352,58 @@ export function ScrollScenes() {
         }
 
         const currentY = lenis ? lenis.scroll : window.scrollY
-        const targetY = computeMagneticSceneSnapTarget({
-          scrollY: currentY,
-          start: st.start,
-          end: st.end,
-          viewportHeight: window.innerHeight,
-          sceneCount: SCENES.length,
-          holdDuration: hold,
-        })
+        const stableVh = getStableViewportHeight()
+        const useTouchDirectional =
+          isTouchDevice && lastInputTypeRef.current === 'touch'
 
-        if (targetY === null) return
+        const targetY = useTouchDirectional
+          ? computeTouchDirectionalSceneSnapTarget({
+              scrollY: currentY,
+              gestureStartScrollY: gestureStartScrollYRef.current,
+              start: st.start,
+              end: st.end,
+              viewportHeight: stableVh,
+              sceneCount: SCENES.length,
+              holdDuration: hold,
+            })
+          : computeMagneticSceneSnapTarget({
+              scrollY: currentY,
+              start: st.start,
+              end: st.end,
+              viewportHeight: stableVh,
+              sceneCount: SCENES.length,
+              holdDuration: hold,
+            })
+
+        if (targetY === null) {
+          gestureStartScrollYRef.current = currentY
+          return
+        }
 
         isMagneticSnappingRef.current = true
+        const snapDuration = useTouchDirectional ? 0.38 : 0.42
         if (lenis) {
           lenis.scrollTo(targetY, {
-            duration: 0.42,
+            duration: snapDuration,
             easing: (t) => 1 - Math.pow(1 - t, 3),
             lock: false,
             onComplete: () => {
               isMagneticSnappingRef.current = false
+              gestureStartScrollYRef.current = targetY
             },
           })
         } else {
           const proxy = { y: window.scrollY }
           fallbackTween = gsap.to(proxy, {
             y: targetY,
-            duration: 0.42,
+            duration: snapDuration,
             ease: 'power3.out',
             onUpdate: () => {
               window.scrollTo(0, proxy.y)
             },
             onComplete: () => {
               isMagneticSnappingRef.current = false
+              gestureStartScrollYRef.current = targetY
               fallbackTween = null
             },
           })
@@ -1331,27 +1411,48 @@ export function ScrollScenes() {
       }
 
       const scheduleMagneticCheck = () => {
-        if (isMagneticSnappingRef.current) return
+        if (isMagneticSnappingRef.current || isTouchingRef.current) return
         clearSnapTimer()
-        snapTimerId = window.setTimeout(runMagneticCheck, 130)
+        const delayMs =
+          isTouchDevice && lastInputTypeRef.current === 'touch' ? 115 : 130
+        snapTimerId = window.setTimeout(runMagneticCheck, delayMs)
       }
       scheduleMagneticCheckRef.current = scheduleMagneticCheck
 
-      const onUserGestureStart = () => {
+      const onWheelStart = () => {
+        lastInputTypeRef.current = 'wheel'
         cancelActiveSnap()
       }
 
+      const onTouchStart = () => {
+        lastInputTypeRef.current = 'touch'
+        isTouchingRef.current = true
+        cancelActiveSnap()
+        const lenis = getLenis()
+        gestureStartScrollYRef.current = lenis ? lenis.scroll : window.scrollY
+      }
+
+      const onTouchEnd = () => {
+        isTouchingRef.current = false
+        scheduleMagneticCheck()
+      }
+
       window.addEventListener('scroll', scheduleMagneticCheck, { passive: true })
-      window.addEventListener('wheel', onUserGestureStart, { passive: true })
-      window.addEventListener('touchstart', onUserGestureStart, { passive: true })
+      window.addEventListener('wheel', onWheelStart, { passive: true })
+      window.addEventListener('touchstart', onTouchStart, { passive: true })
+      window.addEventListener('touchend', onTouchEnd, { passive: true })
+      window.addEventListener('touchcancel', onTouchEnd, { passive: true })
 
       return () => {
         clearSnapTimer()
         fallbackTween?.kill()
         scheduleMagneticCheckRef.current = null
+        isTouchingRef.current = false
         window.removeEventListener('scroll', scheduleMagneticCheck)
-        window.removeEventListener('wheel', onUserGestureStart)
-        window.removeEventListener('touchstart', onUserGestureStart)
+        window.removeEventListener('wheel', onWheelStart)
+        window.removeEventListener('touchstart', onTouchStart)
+        window.removeEventListener('touchend', onTouchEnd)
+        window.removeEventListener('touchcancel', onTouchEnd)
         scrollTriggerRef.current = null
         isMagneticSnappingRef.current = false
         tl.scrollTrigger?.kill()
@@ -1361,7 +1462,7 @@ export function ScrollScenes() {
         })
       }
     },
-    { scope: sectionRef, dependencies: [reducedMotion] },
+    { scope: sectionRef, dependencies: [reducedMotion, isTouchDevice] },
   )
 
   if (reducedMotion) {

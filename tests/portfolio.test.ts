@@ -62,11 +62,15 @@ import {
   computeMaxCornerDistance,
   computeMusicBarLevel,
   computeRippleImpulse,
+  computeTouchDirectionalSceneSnapTarget,
   projectPoint,
   seedCodingNodes,
 } from '../src/utils/canvasMath.ts'
 import {
   computeMagneticOffset,
+  computeScenePinDistance,
+  isTouchOrCoarsePointer,
+  resolveSceneScrollContainerHeight,
   resolveStickyHeaderHref,
   resolveStickyHeaderLabel,
 } from '../src/utils/scrollHeader.ts'
@@ -106,6 +110,14 @@ import {
   createBootTimeline,
   evaluateBootFrame,
 } from '../src/utils/bootSequence.ts'
+import {
+  clearTelemetryParticlePool,
+  createTelemetryParticlePool,
+  getBurstParticleCount,
+  spawnRandomSpreadBurst,
+  stepTelemetryParticlePool,
+  TELEMETRY_FIELD_CONFIG,
+} from '../src/utils/telemetryField.ts'
 
 test('parseWeatherResponse extracts finite metrics and local HH:mm sunrise/sunset', () => {
   const parsed = parseWeatherResponse({
@@ -384,6 +396,100 @@ test('computeMagneticSceneSnapTarget captures entry, snaps to nearest scene, and
 
   // Past exit threshold toward #photos: release freely
   assert.equal(computeMagneticSceneSnapTarget({ ...base, scrollY: 2060 }), null)
+})
+
+test('touch scroll helpers scale pinned distance and advance one scene cleanly without trapping', () => {
+  assert.equal(isTouchOrCoarsePointer(false, 0), false)
+  assert.equal(isTouchOrCoarsePointer(true, 0), true)
+  assert.equal(isTouchOrCoarsePointer(false, 5), true)
+
+  // Desktop preserves compact 300px/scene distance; touch expands to ~152vh/scene
+  assert.equal(computeScenePinDistance(4, 900, false), 1200)
+  assert.equal(computeScenePinDistance(4, 844, true), 5132)
+  assert.equal(computeScenePinDistance(4, 1180, true), 7176)
+  assert.equal(resolveSceneScrollContainerHeight(844, 920), 844)
+  assert.equal(resolveSceneScrollContainerHeight(0, 844), 844)
+
+  const start = 844
+  const span = 5132
+  const end = start + span
+  const total = 3 + 0.65
+  const anchor = (idx: number) => Math.round(start + span * (idx / total))
+  const base = {
+    start,
+    end,
+    viewportHeight: 844,
+    sceneCount: 4,
+    holdDuration: 0.65,
+  }
+
+  // Gentle 40% forward thumb swipe from scene 0 (~420px) still advances cleanly to scene 1
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(0),
+      scrollY: anchor(0) + 420,
+    }),
+    anchor(1),
+  )
+
+  // Fast 75% flick with momentum from scene 0 (~1.25 steps) stays on scene 1 rather than skipping to 2/3
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(0),
+      scrollY: anchor(1) + 320,
+    }),
+    anchor(1),
+  )
+
+  // Reverse swipe upward from scene 2 settles cleanly onto scene 1
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(2),
+      scrollY: anchor(2) - 460,
+    }),
+    anchor(1),
+  )
+
+  // Micro nudge (< stepTrigger) settles cleanly back onto current scene
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(1),
+      scrollY: anchor(1) + 28,
+    }),
+    anchor(1),
+  )
+
+  // Entering from hero lands on scene 0 (tech)
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: 200,
+      scrollY: anchor(0) + 260,
+    }),
+    anchor(0),
+  )
+
+  // Boundary escape: swiping UP from scene 0 or DOWN from scene 3 never traps user
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(0),
+      scrollY: anchor(0) - 180,
+    }),
+    null,
+  )
+  assert.equal(
+    computeTouchDirectionalSceneSnapTarget({
+      ...base,
+      gestureStartScrollY: anchor(3),
+      scrollY: anchor(3) + 180,
+    }),
+    null,
+  )
 })
 
 test('resolveStickyHeaderLabel tracks scroll position across hero, ScrollScenes, photos, and reduced-motion', () => {
@@ -981,6 +1087,88 @@ test('extractClockDigits and shouldReplayTelemetryOnIntroDone trigger replay str
   assert.equal(computeSnapReelStepPx(17.94), 24)
   assert.equal(computeSnapReelStepPx(0), 32)
 })
+
+test('telemetryField pool delivers dramatic unattached free-spread detonation, varied speeds, long dispersion, and clean exhaustion', () => {
+  // Desktop density sits in 600-900 range and scales down cleanly for tablet, coarse pointer, and mobile
+  const desktopCount = getBurstParticleCount(1440, false)
+  const tabletCount = getBurstParticleCount(820, false)
+  const coarseTabletCount = getBurstParticleCount(820, true)
+  const mobileCount = getBurstParticleCount(390, true)
+  assert.ok(desktopCount >= 600 && desktopCount <= 900)
+  assert.ok(tabletCount < desktopCount)
+  assert.ok(coarseTabletCount < tabletCount)
+  assert.ok(mobileCount < coarseTabletCount && mobileCount >= 180)
+
+  // Reusable flat typed-array pool spawns desktop burst without reallocating buffers
+  const pool = createTelemetryParticlePool()
+  const spawned = spawnRandomSpreadBurst(pool, {
+    width: 1440,
+    height: 900,
+    originX: 630,
+    originY: 380,
+    isCoarsePointer: false,
+    seed: 1337,
+  })
+  assert.equal(spawned, desktopCount)
+  assert.equal(pool.activeCount, desktopCount)
+
+  // Verify unpreset radial dispersion across all 4 velocity quadrants with wide speed bands & 2.5s-4.5s life
+  let qPP = 0
+  let qNP = 0
+  let qNN = 0
+  let qPN = 0
+  let fastStreaks = 0
+  let slowEmbers = 0
+  for (let i = 0; i < pool.capacity; i += 1) {
+    if (pool.active[i] === 0) continue
+    const vx = pool.vx[i]
+    const vy = pool.vy[i]
+    const speed = Math.hypot(vx, vy)
+    if (speed > 800) fastStreaks += 1
+    if (speed < 350) slowEmbers += 1
+    assert.ok(pool.life[i] >= 2.5 && pool.life[i] <= 4.5)
+    if (vx >= 0 && vy >= 0) qPP += 1
+    else if (vx < 0 && vy >= 0) qNP += 1
+    else if (vx < 0 && vy < 0) qNN += 1
+    else qPN += 1
+  }
+  assert.ok(qPP > 120 && qNP > 120 && qNN > 120 && qPN > 120)
+  assert.ok(fastStreaks > 120 && slowEmbers > 100)
+
+  // Step 0.7s -> fast outer particles exit naturally beyond viewport without perimeter lock-in
+  for (let step = 0; step < 42; step += 1) {
+    stepTelemetryParticlePool(pool, 1 / 60, 1440, 900)
+  }
+  assert.ok(pool.activeCount < desktopCount)
+  assert.ok(pool.activeCount > 450, `Expected strong active spread at 0.7s, got ${pool.activeCount}`)
+
+  // Longer duration: after 2.3s total elapsed, >200 lingering embers remain dispersed across canvas
+  for (let step = 0; step < 96; step += 1) {
+    stepTelemetryParticlePool(pool, 1 / 60, 1440, 900)
+  }
+  assert.ok(pool.activeCount > 200, `Expected sustained dispersion after 2.3s, got ${pool.activeCount}`)
+
+  // Continue through ~4.8s until entire pool decays cleanly to 0 active particles
+  let remaining = pool.activeCount
+  for (let step = 0; step < 180; step += 1) {
+    remaining = stepTelemetryParticlePool(pool, 1 / 60, 1440, 900)
+    if (remaining === 0) break
+  }
+  assert.equal(remaining, 0)
+
+  // Explicit pool clear resets active count
+  spawnRandomSpreadBurst(pool, {
+    width: 390,
+    height: 844,
+    isCoarsePointer: true,
+    seed: 7,
+  })
+  assert.equal(pool.activeCount, mobileCount)
+  assert.equal(TELEMETRY_FIELD_CONFIG.POOL_CAPACITY, 900)
+  clearTelemetryParticlePool(pool)
+  assert.equal(pool.activeCount, 0)
+})
+
 
 
 

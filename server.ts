@@ -89,6 +89,14 @@ async function startServer() {
     res.json(result)
   })
 
+  app.get('/.well-known/discord', (_req, res) => {
+    const baseDir =
+      process.env.NODE_ENV === 'production'
+        ? path.resolve(__dirname, 'dist')
+        : path.resolve(__dirname, 'public')
+    res.type('text/plain').sendFile(path.join(baseDir, '.well-known', 'discord'))
+  })
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite')
     const vite = await createViteServer({
@@ -98,7 +106,7 @@ async function startServer() {
     app.use(vite.middlewares)
   } else {
     const distDir = path.resolve(__dirname, 'dist')
-    app.use(express.static(distDir))
+    app.use(express.static(distDir, { dotfiles: 'allow' }))
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'))
     })

@@ -38,17 +38,21 @@ import {
   WeatherConditionIcon,
 } from './WeatherConditionVisuals'
 
+import type { TelemetryClusterId } from '../utils/telemetryField'
+
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000
 const TIME_RESYNC_INTERVAL_MS = 5 * 60 * 1000
 
 interface ConstantaWeatherProps {
   introPhase?: 'loading' | 'morphing' | 'done'
   embedded?: boolean
+  onTelemetryPulse?: (clusterId: TelemetryClusterId) => void
 }
 
 export function ConstantaWeather({
   introPhase = 'done',
   embedded = false,
+  onTelemetryPulse,
 }: ConstantaWeatherProps) {
   const clusterRef = useRef<HTMLDivElement>(null)
   const [weather, setWeather] = useState<WeatherSnapshot>(EMPTY_WEATHER)
@@ -64,6 +68,8 @@ export function ConstantaWeather({
   const [is12Hour, setIs12Hour] = useState<boolean>(false)
   const [tempUnit, setTempUnit] = useState<TemperatureUnit>('C')
   const prevClockDigitsRef = useRef<number[]>([])
+  const prevMinuteKeyRef = useRef<string | null>(null)
+  const prevTempPulseKeyRef = useRef<string | null>(null)
   const hasMountedRef = useRef<boolean>(false)
   const wasTempLoadingSpinRef = useRef<boolean>(isLoadingSpin)
   const wasClockLoadingSpinRef = useRef<boolean>(isLoadingSpin)
@@ -378,6 +384,32 @@ export function ConstantaWeather({
 
   const clockInfo = formatConstantaClock(now, is12Hour ? '12h' : '24h')
 
+  // Restrained micro-pulse on minute rollover or temperature toggle/update after intro completes
+  useEffect(() => {
+    const minuteKey = `${clockInfo.hours}:${clockInfo.minutes}`
+    if (introPhase !== 'done' || reducedMotion) {
+      prevMinuteKeyRef.current = minuteKey
+      return
+    }
+    if (prevMinuteKeyRef.current !== null && prevMinuteKeyRef.current !== minuteKey) {
+      onTelemetryPulse?.('clock')
+    }
+    prevMinuteKeyRef.current = minuteKey
+  }, [clockInfo.hours, clockInfo.minutes, introPhase, reducedMotion, onTelemetryPulse])
+
+  useEffect(() => {
+    const key =
+      weather.temperature !== null ? `${weather.temperature}:${tempUnit}` : null
+    if (introPhase !== 'done' || reducedMotion || key === null) {
+      if (key !== null) prevTempPulseKeyRef.current = key
+      return
+    }
+    if (prevTempPulseKeyRef.current !== null && prevTempPulseKeyRef.current !== key) {
+      onTelemetryPulse?.('weather-temp')
+    }
+    prevTempPulseKeyRef.current = key
+  }, [weather.temperature, tempUnit, introPhase, reducedMotion, onTelemetryPulse])
+
   const spinAllReels = useCallback(
     (targetDigits: number[], fromZero = true) => {
       const card = clusterRef.current
@@ -671,6 +703,7 @@ export function ConstantaWeather({
       >
         {/* Top-left: Temperature & weather */}
         <div
+          data-telemetry-cluster="weather-temp"
           data-testid="constanta-temp-quadrant"
           data-weather-scene={weatherScene}
           className={`relative flex flex-col justify-between overflow-hidden ${
@@ -809,6 +842,7 @@ export function ConstantaWeather({
 
         {/* Top-right: Moon phase */}
         <div
+          data-telemetry-cluster="weather-moon"
           className={`flex flex-col justify-between ${
             embedded
               ? 'min-h-[124px] py-1 sm:min-h-[132px]'
@@ -879,6 +913,7 @@ export function ConstantaWeather({
 
         {/* Bottom-left: Solar horizon arc (Sunrise & Sunset) */}
         <div
+          data-telemetry-cluster="weather-solar"
           className={`flex flex-col justify-between ${
             embedded
               ? 'min-h-[124px] py-1 sm:min-h-[132px]'
@@ -993,6 +1028,7 @@ export function ConstantaWeather({
 
         {/* Bottom-right: Constanța local time & wind */}
         <div
+          data-telemetry-cluster="clock"
           className={`flex flex-col justify-between ${
             embedded
               ? 'min-h-[124px] py-1 sm:min-h-[132px]'

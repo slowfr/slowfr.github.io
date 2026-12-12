@@ -9,17 +9,37 @@ interface SmoothScrollProviderProps {
 
 export function SmoothScrollProvider({ children }: SmoothScrollProviderProps) {
   useEffect(() => {
-    const lenis = new Lenis({ anchors: true })
+    const lenis = new Lenis({
+      anchors: true,
+      smoothWheel: true,
+      syncTouch: false,
+      touchMultiplier: 1,
+      wheelMultiplier: 1,
+      autoResize: true,
+    })
     setActiveLenis(lenis)
 
     const onScroll = () => ScrollTrigger.update()
     lenis.on('scroll', onScroll)
+
+    let orientTimerId = 0
+    const onOrientationChange = () => {
+      if (orientTimerId !== 0) window.clearTimeout(orientTimerId)
+      orientTimerId = window.setTimeout(() => {
+        orientTimerId = 0
+        lenis.resize()
+        ScrollTrigger.refresh()
+      }, 140)
+    }
+    window.addEventListener('orientationchange', onOrientationChange, { passive: true })
 
     const tick = (time: number) => lenis.raf(time * 1000)
     gsap.ticker.add(tick)
     gsap.ticker.lagSmoothing(0)
 
     return () => {
+      if (orientTimerId !== 0) window.clearTimeout(orientTimerId)
+      window.removeEventListener('orientationchange', onOrientationChange)
       gsap.ticker.remove(tick)
       lenis.off('scroll', onScroll)
       lenis.destroy()

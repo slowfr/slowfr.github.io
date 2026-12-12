@@ -34,13 +34,21 @@ import {
   type SpotifyPreviewResolution,
 } from '../utils/spotifyPreview'
 
+import type { TelemetryClusterId } from '../utils/telemetryField'
+
 const REST_FALLBACK_POLL_MS = 30_000
 
 interface LanyardPresenceProps {
+  introPhase?: 'loading' | 'morphing' | 'done'
   embedded?: boolean
+  onTelemetryPulse?: (clusterId: TelemetryClusterId) => void
 }
 
-export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
+export function LanyardPresence({
+  introPhase = 'done',
+  embedded = false,
+  onTelemetryPulse,
+}: LanyardPresenceProps) {
   const [presence, setPresence] = useState<LanyardSnapshot>(EMPTY_LANYARD)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
   const [brokenImages, setBrokenImages] = useState<Record<string, true>>({})
@@ -71,6 +79,8 @@ export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
   const volumeDockTimelineRef = useRef<gsap.core.Timeline | null>(null)
   const volumeTrackRef = useRef<HTMLDivElement>(null)
   const isDraggingVolumeRef = useRef<boolean>(false)
+  const prevDiscordSigRef = useRef<string | null>(null)
+  const prevSpotifyTrackRef = useRef<string | null | undefined>(undefined)
 
   useEffect(() => {
     const mql = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -194,6 +204,37 @@ export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
   const statusMeta = getDiscordStatusMeta(presence.status)
   const spotify = presence.spotify
   const activeTrackId = spotify?.trackId ?? null
+
+  // Restrained micro-pulses when Discord presence or Spotify track changes live after intro settles
+  const discordSignature = `${presence.loaded ? '1' : '0'}:${presence.status}:${presence.gameActivity?.name ?? ''}`
+  useEffect(() => {
+    if (introPhase !== 'done' || reducedMotion || !presence.loaded) {
+      if (presence.loaded) prevDiscordSigRef.current = discordSignature
+      return
+    }
+    if (
+      prevDiscordSigRef.current !== null &&
+      prevDiscordSigRef.current !== discordSignature
+    ) {
+      onTelemetryPulse?.('discord')
+    }
+    prevDiscordSigRef.current = discordSignature
+  }, [discordSignature, presence.loaded, introPhase, reducedMotion, onTelemetryPulse])
+
+  useEffect(() => {
+    if (introPhase !== 'done' || reducedMotion || !presence.loaded) {
+      if (presence.loaded) prevSpotifyTrackRef.current = activeTrackId
+      return
+    }
+    if (
+      prevSpotifyTrackRef.current !== undefined &&
+      prevSpotifyTrackRef.current !== activeTrackId &&
+      activeTrackId !== null
+    ) {
+      onTelemetryPulse?.('spotify')
+    }
+    prevSpotifyTrackRef.current = activeTrackId
+  }, [activeTrackId, presence.loaded, introPhase, reducedMotion, onTelemetryPulse])
 
   useEffect(() => {
     const cleanupAudioGraph = () => {
@@ -658,6 +699,7 @@ export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
         <div className="relative z-10">
         {/* Top Row: Discord Profile & Live Status */}
         <div
+          data-telemetry-cluster="discord"
           className={`flex items-center justify-between gap-3 ${
             embedded ? 'px-0 py-1.5' : 'px-4 py-3 sm:px-5'
           }`}
@@ -751,6 +793,7 @@ export function LanyardPresence({ embedded = false }: LanyardPresenceProps) {
 
         {/* Bottom Row: Live Spotify Track / Active Game / Idle */}
         <div
+          data-telemetry-cluster="spotify"
           data-testid="lanyard-spotify-section"
           className={
             embedded
