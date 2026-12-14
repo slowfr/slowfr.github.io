@@ -12,12 +12,24 @@ import {
   type HeroRipple,
 } from '../utils/canvasMath'
 import { isTouchOrCoarsePointer } from '../utils/scrollHeader'
+import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
 import {
   clearTelemetryParticlePool,
   createTelemetryParticlePool,
-  spawnRandomSpreadBurst,
+  DEFAULT_TELEMETRY_PALETTE,
+  measureHeroCopyTargetsInRoot,
+  measureTelemetryClustersInRoot,
+  MONOCHROME_PARTICLE_SHADES,
+  readHeroParticlePalette,
+  spawnEyeSplitBurst,
   stepTelemetryParticlePool,
+  TELEMETRY_FIELD_CONFIG,
+  type AsciiEyeSplitPayload,
+  type HeroCopyTarget,
+  type TelemetryClusterBox,
+  type TelemetryParticlePalette,
 } from '../utils/telemetryField'
+import { ASCII_EYE_RAMP } from '../utils/asciiEyeShader'
 import { ConstantaWeather } from './ConstantaWeather'
 import { LanyardPresence } from './LanyardPresence'
 import { SocialGlassDock } from './SocialGlassDock'
@@ -36,9 +48,18 @@ export type IntroPhase = 'loading' | 'morphing' | 'done'
 
 interface DotSurfaceHeroProps {
   introPhase?: IntroPhase
+  eyeSplit?: AsciiEyeSplitPayload | null
 }
 
-export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
+const ASCII_CHAR_CACHE: readonly string[] = Array.from(
+  { length: 128 },
+  (_, code) => (code >= 32 && code < 127 ? String.fromCharCode(code) : '.'),
+)
+
+export function DotSurfaceHero({
+  introPhase = 'done',
+  eyeSplit = null,
+}: DotSurfaceHeroProps) {
   const rootRef = useRef<HTMLElement>(null)
   const bgWrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -54,16 +75,25 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
 
   const activeNameRef = useRef<0 | 1>(0)
   const introPhaseRef = useRef<IntroPhase>(introPhase)
+  const eyeSplitRef = useRef<AsciiEyeSplitPayload | null>(eyeSplit)
   const cameFromIntroRef = useRef<boolean>(introPhase === 'loading')
   const shouldRevealHero = introPhase !== 'loading'
   const hasTriggeredBurstRef = useRef<boolean>(false)
   const triggerHeroBurstRef = useRef<(() => void) | null>(null)
+  const syncClustersRef = useRef<(() => void) | null>(null)
+  const copyRevealedRef = useRef<boolean>(false)
+  const triggerCopyRevealRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     introPhaseRef.current = introPhase
   }, [introPhase])
 
+  useEffect(() => {
+    eyeSplitRef.current = eyeSplit
+  }, [eyeSplit])
+
   const [activeName, setActiveName] = useState<0 | 1>(0)
+  const cursorEnabled = useCursorInteractionsEnabled()
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -466,12 +496,14 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       }
     }
 
-    root.addEventListener('pointermove', onPointerMove)
-    root.addEventListener('pointerleave', onPointerLeave)
-    root.addEventListener('pointercancel', onPointerLeave)
+    if (cursorEnabled) {
+      root.addEventListener('pointermove', onPointerMove)
+      root.addEventListener('pointerleave', onPointerLeave)
+      root.addEventListener('pointercancel', onPointerLeave)
+      window.addEventListener('scroll', onScroll, { passive: true })
+      window.addEventListener('blur', onPointerLeave)
+    }
     root.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('scroll', onScroll, { passive: true })
-    window.addEventListener('blur', onPointerLeave)
 
     drawFrame(0)
 
@@ -480,16 +512,18 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         window.cancelAnimationFrame(rafId)
       }
       observer.disconnect()
-      root.removeEventListener('pointermove', onPointerMove)
-      root.removeEventListener('pointerleave', onPointerLeave)
-      root.removeEventListener('pointercancel', onPointerLeave)
+      if (cursorEnabled) {
+        root.removeEventListener('pointermove', onPointerMove)
+        root.removeEventListener('pointerleave', onPointerLeave)
+        root.removeEventListener('pointercancel', onPointerLeave)
+        window.removeEventListener('scroll', onScroll)
+        window.removeEventListener('blur', onPointerLeave)
+      }
       root.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('scroll', onScroll)
-      window.removeEventListener('blur', onPointerLeave)
     }
-  }, [reducedMotion])
+  }, [reducedMotion, cursorEnabled])
 
-  // Dramatic unattached free-spread particle burst with reusable typed pool & visibility pause
+  // ASCII eye split -> monochrome dust/dot halo lock onto live telemetry clusters
   useEffect(() => {
     const root = rootRef.current
     const fieldCanvas = fieldCanvasRef.current
@@ -499,11 +533,23 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     if (!ctx) return
 
     const pool = createTelemetryParticlePool()
+    let clusters: TelemetryClusterBox[] = []
+    let copyTargets: HeroCopyTarget[] = []
+    let copyBox: TelemetryClusterBox | null = null
+    let palette: TelemetryParticlePalette = { ...DEFAULT_TELEMETRY_PALETTE }
 
-    const setCanvasState = (active: boolean, paused: boolean, count: number) => {
+    const setCanvasState = (
+      active: boolean,
+      paused: boolean,
+      count: number,
+      lockedCount: number,
+      formingCount: number,
+    ) => {
       const nextActive = active ? 'true' : 'false'
       const nextPaused = paused ? 'true' : 'false'
       const nextCount = String(count)
+      const nextLocked = String(lockedCount)
+      const nextForming = String(formingCount)
       if (fieldCanvas.dataset.active !== nextActive) {
         fieldCanvas.dataset.active = nextActive
       }
@@ -513,31 +559,225 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       if (fieldCanvas.dataset.count !== nextCount) {
         fieldCanvas.dataset.count = nextCount
       }
+      if (fieldCanvas.dataset.locked !== nextLocked) {
+        fieldCanvas.dataset.locked = nextLocked
+      }
+      if (fieldCanvas.dataset.forming !== nextForming) {
+        fieldCanvas.dataset.forming = nextForming
+      }
+    }
+
+    const syncPalette = () => {
+      palette = readHeroParticlePalette(root)
+      fieldCanvas.dataset.colorInk = palette.ink
+      fieldCanvas.dataset.colorMuted = palette.muted
+      fieldCanvas.dataset.colorAccent = palette.accent
     }
 
     if (reducedMotion) {
       triggerHeroBurstRef.current = null
+      syncClustersRef.current = null
       clearTelemetryParticlePool(pool)
       ctx.clearRect(0, 0, fieldCanvas.width, fieldCanvas.height)
-      setCanvasState(false, false, 0)
+      syncPalette()
+      setCanvasState(false, false, 0, 0, 0)
       return () => {
-        setCanvasState(false, false, 0)
+        setCanvasState(false, false, 0, 0, 0)
       }
     }
 
     let width = 1
     let height = 1
     let dpr = 1
+    let canvasLeft = 0
+    let canvasTop = 0
     let rafId = 0
+    let syncRafId = 0
     let lastTime = performance.now()
     let isInView = true
     let isTabVisible = !document.hidden
 
-    const syncMetrics = () => {
+    let tagsFontFamily = "'Doto Variable', monospace"
+    let bodyFontFamily = "'Bricolage Grotesque Variable', system-ui, sans-serif"
+    let tagsFont = `700 18px ${tagsFontFamily}`
+    let bodyFont = `400 16px ${bodyFontFamily}`
+    let tagsFontSizePx = 18
+    let bodyFontSizePx = 16
+    let lastCopyLayoutKey = ''
+    let lastCopyTop = 0
+    let fontsLoadedFlag =
+      typeof document !== 'undefined' && document.fonts?.status === 'loaded'
+
+    const EYE_FONT =
+      '700 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+
+    interface GlyphSprite {
+      canvas: HTMLCanvasElement
+      w: number
+      h: number
+      halfW: number
+      halfH: number
+    }
+
+    const glyphSpriteCache = new Map<string, GlyphSprite>()
+
+    const getOrCreateGlyphSprite = (
+      fontFamilyTag: 0 | 1 | 2,
+      colorStyle: string,
+      code: number,
+    ): GlyphSprite | null => {
+      const ch = code >= 32 && code < 127 ? ASCII_CHAR_CACHE[code] : '.'
+      const key = `${fontFamilyTag}|${colorStyle}|${code}`
+      const existing = glyphSpriteCache.get(key)
+      if (existing) return existing
+
+      const baseSize =
+        fontFamilyTag === 1
+          ? tagsFontSizePx
+          : fontFamilyTag === 2
+            ? bodyFontSizePx
+            : 11
+      const font =
+        fontFamilyTag === 1
+          ? tagsFont
+          : fontFamilyTag === 2
+            ? bodyFont
+            : EYE_FONT
+
+      const logicalBox = Math.ceil(baseSize * 1.65)
+      const spriteScale = Math.max(1.5, dpr)
+      const offCanvas = document.createElement('canvas')
+      offCanvas.width = Math.max(8, Math.ceil(logicalBox * spriteScale))
+      offCanvas.height = Math.max(8, Math.ceil(logicalBox * spriteScale))
+      const octx = offCanvas.getContext('2d')
+      if (!octx) return null
+
+      octx.setTransform(spriteScale, 0, 0, spriteScale, 0, 0)
+      octx.font = font
+      octx.fillStyle = colorStyle
+      octx.textAlign = 'center'
+      octx.textBaseline = 'middle'
+      octx.fillText(ch, logicalBox * 0.5, logicalBox * 0.5)
+
+      const sprite: GlyphSprite = {
+        canvas: offCanvas,
+        w: logicalBox,
+        h: logicalBox,
+        halfW: logicalBox * 0.5,
+        halfH: logicalBox * 0.5,
+      }
+      glyphSpriteCache.set(key, sprite)
+      return sprite
+    }
+
+    const warmGlyphSprites = () => {
+      // Pre-warm ASCII eye ramp sprites + measured copy character sprites before handoff
+      for (let i = 1; i < ASCII_EYE_RAMP.length; i += 1) {
+        const code = ASCII_EYE_RAMP.charCodeAt(i)
+        getOrCreateGlyphSprite(0, MONOCHROME_PARTICLE_SHADES[5], code)
+        getOrCreateGlyphSprite(0, MONOCHROME_PARTICLE_SHADES[7], code)
+      }
+      for (let i = 0; i < copyTargets.length; i += 1) {
+        const target = copyTargets[i]
+        const fontTag: 1 | 2 = target.isDisplay ? 1 : 2
+        const color =
+          target.kind === 2
+            ? palette.muted
+            : target.kind === 1
+              ? palette.accent
+              : palette.ink
+        getOrCreateGlyphSprite(fontTag, color, target.charCode)
+      }
+    }
+
+    const syncClusterBoxes = () => {
+      const measured = measureTelemetryClustersInRoot(root)
+      const weatherWrap = weatherWrapRef.current
+      if (weatherWrap) {
+        const currentY = Number(gsap.getProperty(weatherWrap, 'y')) || 0
+        if (Math.abs(currentY) > 0.25) {
+          for (let i = 0; i < measured.length; i += 1) {
+            measured[i].top -= currentY
+            measured[i].bottom -= currentY
+          }
+        }
+      }
+      clusters = measured
+    }
+
+    const syncCopyTargetsIfNeeded = (force = false) => {
+      const copyRoot = copyRef.current
+      if (!copyRoot) return
+      const rootRect = root.getBoundingClientRect()
+      const copyRect = copyRoot.getBoundingClientRect()
+      const copyY = Number(gsap.getProperty(copyRoot, 'y')) || 0
+      const currentCopyTop = copyRect.top - rootRect.top - copyY
+      const key = `${Math.round(rootRect.width)}x${Math.round(rootRect.height)}|${Math.round(copyRect.width)}x${Math.round(copyRect.height)}|${fontsLoadedFlag ? 1 : 0}`
+      if (!force && key === lastCopyLayoutKey && copyTargets.length > 0) {
+        const deltaY = currentCopyTop - lastCopyTop
+        if (Math.abs(deltaY) > 0.5) {
+          lastCopyTop = currentCopyTop
+          for (let k = 0; k < copyTargets.length; k += 1) {
+            copyTargets[k].y += deltaY
+          }
+          if (copyBox) {
+            copyBox.top += deltaY
+            copyBox.bottom += deltaY
+          }
+          for (let i = 0; i < pool.capacity; i += 1) {
+            if (pool.active[i] === 1 && pool.role[i] === 1) {
+              pool.targetY[i] += deltaY
+            }
+          }
+        }
+        return
+      }
+      lastCopyLayoutKey = key
+      lastCopyTop = currentCopyTop
+
+      const sampledCopy = measureHeroCopyTargetsInRoot(root, copyY)
+      copyTargets = sampledCopy.targets
+      copyBox = sampledCopy.box
+      if (copyBox) {
+        lastCopyTop = copyBox.top
+      }
+      const nextTagsPx = Math.round(sampledCopy.tagsFontSizePx * 10) / 10
+      const nextBodyPx = Math.round(sampledCopy.bodyFontSizePx * 10) / 10
+      const nextTagsFamily = sampledCopy.tagsFontFamily || tagsFontFamily
+      const nextBodyFamily = sampledCopy.bodyFontFamily || bodyFontFamily
+      if (
+        nextTagsPx !== tagsFontSizePx ||
+        nextBodyPx !== bodyFontSizePx ||
+        nextTagsFamily !== tagsFontFamily ||
+        nextBodyFamily !== bodyFontFamily
+      ) {
+        tagsFontSizePx = nextTagsPx
+        bodyFontSizePx = nextBodyPx
+        tagsFontFamily = nextTagsFamily
+        bodyFontFamily = nextBodyFamily
+        tagsFont = `700 ${tagsFontSizePx}px ${tagsFontFamily}`
+        bodyFont = `400 ${bodyFontSizePx}px ${bodyFontFamily}`
+        glyphSpriteCache.clear()
+      }
+      warmGlyphSprites()
+    }
+
+    const syncClusters = () => {
+      syncClusterBoxes()
+      syncCopyTargetsIfNeeded(false)
+    }
+
+    const syncMetrics = (forceCopy = false) => {
       const rect = root.getBoundingClientRect()
+      canvasLeft = rect.left
+      canvasTop = rect.top
       width = Math.max(1, Math.round(rect.width))
       height = Math.max(1, Math.round(rect.height))
-      dpr = Math.min(2, window.devicePixelRatio || 1)
+      const nextDpr = Math.min(2, window.devicePixelRatio || 1)
+      if (nextDpr !== dpr) {
+        dpr = nextDpr
+        glyphSpriteCache.clear()
+      }
       const targetW = Math.round(width * dpr)
       const targetH = Math.round(height * dpr)
       if (fieldCanvas.width !== targetW || fieldCanvas.height !== targetH) {
@@ -545,83 +785,152 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         fieldCanvas.height = targetH
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      syncPalette()
+      syncClusterBoxes()
+      syncCopyTargetsIfNeeded(forceCopy)
     }
 
-    const BONE_STYLE = '#f4f4f0'
-    const ACCENT_STYLE = '#d71921'
+    const scheduleSyncMetrics = () => {
+      if (syncRafId !== 0) return
+      syncRafId = window.requestAnimationFrame(() => {
+        syncRafId = 0
+        syncMetrics(false)
+      })
+    }
+
+    syncClustersRef.current = syncClusters
+
+    // Pre-allocated speck batches: shadeCount (8) x alphaLevels (7) -> zero allocations per frame
+    const SHADE_COUNT = MONOCHROME_PARTICLE_SHADES.length
+    const ALPHA_LEVELS = 7
+    const ALPHA_VALUES = [0.06, 0.16, 0.28, 0.42, 0.56, 0.72, 0.88] as const
+    const speckBuckets: number[][] = Array.from(
+      { length: SHADE_COUNT * ALPHA_LEVELS },
+      () => [],
+    )
+    const TAU = HERO_CANVAS_CONFIG.TAU
 
     const renderParticles = () => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, width, height)
-      ctx.lineCap = 'round'
+
+      for (let b = 0; b < speckBuckets.length; b += 1) {
+        speckBuckets[b].length = 0
+      }
+
+      const inkStyle = palette.ink
+      const mutedStyle = palette.muted
 
       const cap = pool.capacity
       const activeArr = pool.active
+      const lockedArr = pool.locked
+      const roleArr = pool.role
       const kindArr = pool.kind
+      const shadeIdxArr = pool.shadeIdx
+      const copyIsDisplayArr = pool.copyIsDisplay
+      const glyphCodeArr = pool.glyphCode
+      const glyphAlphaArr = pool.glyphAlpha
+      const glyphScaleArr = pool.glyphScale
+      const glyphAngleArr = pool.glyphAngle
+      const flightElapsedArr = pool.flightElapsed
+      const flightDurArr = pool.flightDur
       const alphaArr = pool.alpha
+      const radiusArr = pool.radius
       const xArr = pool.x
       const yArr = pool.y
-      const prevXArr = pool.prevX
-      const prevYArr = pool.prevY
-      const vxArr = pool.vx
-      const vyArr = pool.vy
-      const lenArr = pool.length
-      const thickArr = pool.thickness
 
+      // Pass 1: Blit morphing ASCII / target copy glyphs via pre-warmed sprite cache
       for (let i = 0; i < cap; i += 1) {
         if (activeArr[i] === 0) continue
+
         const a = alphaArr[i]
-        if (a <= 0.005) continue
+        if (a > 0.008 && roleArr[i] === 0) {
+          const sIdx = shadeIdxArr[i] < SHADE_COUNT ? shadeIdxArr[i] : 5
+          const aIdx = Math.min(ALPHA_LEVELS - 1, Math.max(0, Math.floor(a * ALPHA_LEVELS)))
+          speckBuckets[sIdx * ALPHA_LEVELS + aIdx].push(xArr[i], yArr[i], radiusArr[i])
+        }
+
+        const ga = glyphAlphaArr[i]
+        if (ga <= 0.015) continue
+
+        const role = roleArr[i]
+        const isLocked = lockedArr[i] === 1
+        const isTargetGlyph =
+          role === 1 &&
+          (isLocked ||
+            flightElapsedArr[i] >=
+              flightDurArr[i] * TELEMETRY_FIELD_CONFIG.COPY_GLYPH_MORPH_U)
+        const fontTag: 0 | 1 | 2 = isTargetGlyph
+          ? copyIsDisplayArr[i] === 1
+            ? 1
+            : 2
+          : 0
+
+        const colorStyle =
+          role === 1
+            ? isTargetGlyph
+              ? kindArr[i] === 2
+                ? mutedStyle
+                : kindArr[i] === 1
+                  ? palette.accent
+                  : inkStyle
+              : MONOCHROME_PARTICLE_SHADES[
+                  shadeIdxArr[i] >= 5 ? 7 : 5
+                ]
+            : MONOCHROME_PARTICLE_SHADES[shadeIdxArr[i] >= 5 ? 7 : 5]
+
+        const sprite = getOrCreateGlyphSprite(fontTag, colorStyle, glyphCodeArr[i])
+        if (!sprite) continue
 
         const x = xArr[i]
         const y = yArr[i]
-        const kind = kindArr[i]
-        const thick = thickArr[i]
+        const scale = glyphScaleArr[i]
+        const angle = glyphAngleArr[i]
 
-        if (kind === 2) {
-          ctx.globalAlpha = a
-          ctx.fillStyle = BONE_STYLE
-          ctx.fillRect(x - thick * 0.5, y - thick * 0.5, thick, thick)
-          continue
-        }
-
-        const vx = vxArr[i]
-        const vy = vyArr[i]
-        const speed = Math.hypot(vx, vy)
-        let ux = 1
-        let uy = 0
-        if (speed > 2) {
-          ux = vx / speed
-          uy = vy / speed
+        ctx.globalAlpha = ga
+        if (Math.abs(scale - 1) < 0.008 && Math.abs(angle) < 0.008) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+          ctx.drawImage(
+            sprite.canvas,
+            x - sprite.halfW,
+            y - sprite.halfH,
+            sprite.w,
+            sprite.h,
+          )
         } else {
-          const dx = x - prevXArr[i]
-          const dy = y - prevYArr[i]
-          const d = Math.hypot(dx, dy)
-          if (d > 0.05) {
-            ux = dx / d
-            uy = dy / d
-          }
+          const cos = Math.cos(angle) * scale * dpr
+          const sin = Math.sin(angle) * scale * dpr
+          ctx.setTransform(cos, sin, -sin, cos, x * dpr, y * dpr)
+          ctx.drawImage(
+            sprite.canvas,
+            -sprite.halfW,
+            -sprite.halfH,
+            sprite.w,
+            sprite.h,
+          )
         }
+      }
 
-        const baseLen = lenArr[i]
-        const streakLen = Math.min(54, baseLen + speed * 0.036)
-        const strokeColor = kind === 1 ? ACCENT_STYLE : BONE_STYLE
-        ctx.strokeStyle = strokeColor
-
-        if (speed > 260 && a > 0.14) {
-          ctx.globalAlpha = a * 0.28
-          ctx.lineWidth = thick * 0.72
+      // Pass 2: Batched monochrome dots & fine dust specks (zero lines, zero bars)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      for (let s = 0; s < SHADE_COUNT; s += 1) {
+        const fill = MONOCHROME_PARTICLE_SHADES[s]
+        ctx.fillStyle = fill
+        const rowOffset = s * ALPHA_LEVELS
+        for (let ab = 0; ab < ALPHA_LEVELS; ab += 1) {
+          const bucket = speckBuckets[rowOffset + ab]
+          if (bucket.length === 0) continue
+          ctx.globalAlpha = ALPHA_VALUES[ab]
           ctx.beginPath()
-          ctx.moveTo(x - ux * streakLen * 1.75, y - uy * streakLen * 1.75)
-          ctx.lineTo(x - ux * streakLen * 0.55, y - uy * streakLen * 0.55)
-          ctx.stroke()
+          for (let k = 0; k < bucket.length; k += 3) {
+            const px = bucket[k]
+            const py = bucket[k + 1]
+            const pr = bucket[k + 2]
+            ctx.moveTo(px + pr, py)
+            ctx.arc(px, py, pr, 0, TAU)
+          }
+          ctx.fill()
         }
-
-        ctx.globalAlpha = a
-        ctx.lineWidth = thick
-        ctx.beginPath()
-        ctx.moveTo(x - ux * streakLen, y - uy * streakLen)
-        ctx.lineTo(x, y)
-        ctx.stroke()
       }
 
       ctx.globalAlpha = 1
@@ -634,7 +943,13 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         window.cancelAnimationFrame(rafId)
         rafId = 0
       }
-      setCanvasState(pool.activeCount > 0, pool.activeCount > 0, pool.activeCount)
+      setCanvasState(
+        pool.activeCount > 0,
+        pool.activeCount > 0,
+        pool.activeCount,
+        pool.lockedCount,
+        pool.formedCount,
+      )
     }
 
     const loop = (nowTime: number) => {
@@ -647,16 +962,49 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       lastTime = nowTime
       const dt = Math.min(0.05, Math.max(0, rawDt))
 
-      const remaining = stepTelemetryParticlePool(pool, dt, width, height)
+      const remaining = stepTelemetryParticlePool(
+        pool,
+        clusters,
+        dt,
+        width,
+        height,
+        copyBox,
+      )
       renderParticles()
+
+      if (
+        cameFromIntroRef.current &&
+        !copyRevealedRef.current &&
+        triggerCopyRevealRef.current
+      ) {
+        let shouldRevealCopy = pool.formedCount === 0
+        if (!shouldRevealCopy) {
+          const cap = pool.capacity
+          for (let i = 0; i < cap; i += 1) {
+            if (
+              pool.active[i] === 1 &&
+              pool.role[i] === 1 &&
+              pool.locked[i] === 1 &&
+              pool.flightElapsed[i] >= pool.holdDur[i]
+            ) {
+              shouldRevealCopy = true
+              break
+            }
+          }
+        }
+        if (shouldRevealCopy) {
+          triggerCopyRevealRef.current()
+        }
+      }
 
       if (remaining === 0) {
         ctx.clearRect(0, 0, width, height)
-        setCanvasState(false, false, 0)
+        setCanvasState(false, false, 0, 0, 0)
         rafId = 0
         return
       }
 
+      setCanvasState(true, false, remaining, pool.lockedCount, pool.formedCount)
       rafId = window.requestAnimationFrame(loop)
     }
 
@@ -665,53 +1013,72 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         pauseLoop()
         return
       }
-      setCanvasState(pool.activeCount > 0, false, pool.activeCount)
+      setCanvasState(
+        pool.activeCount > 0,
+        false,
+        pool.activeCount,
+        pool.lockedCount,
+        pool.formedCount,
+      )
       if (rafId !== 0) return
       lastTime = performance.now()
       rafId = window.requestAnimationFrame(loop)
     }
 
     triggerHeroBurstRef.current = () => {
-      syncMetrics()
-
-      const rootRect = root.getBoundingClientRect()
-      const titleRect = titleWrapRef.current?.getBoundingClientRect()
-      const originX =
-        titleRect && width >= 1024
-          ? Math.min(
-              width * 0.45,
-              titleRect.left - rootRect.left + titleRect.width * 0.56,
-            )
-          : width * 0.5
-      const originY = titleRect
-        ? Math.max(height * 0.24, titleRect.bottom - rootRect.top + 18)
-        : height * 0.44
+      if (typeof document !== 'undefined' && document.fonts?.status === 'loaded') {
+        fontsLoadedFlag = true
+      }
+      syncMetrics(true)
 
       const coarse = isTouchOrCoarsePointer(
         window.matchMedia('(pointer: coarse)').matches,
         navigator.maxTouchPoints || 0,
       )
 
-      const spawned = spawnRandomSpreadBurst(pool, {
+      const spawned = spawnEyeSplitBurst(pool, {
         width,
         height,
-        originX,
-        originY,
+        canvasViewportLeft: canvasLeft,
+        canvasViewportTop: canvasTop,
+        clusters,
+        copyTargets,
+        eyeSplit: eyeSplitRef.current,
         isCoarsePointer: coarse,
       })
+
       if (spawned > 0) {
+        stepTelemetryParticlePool(pool, clusters, 0, width, height, copyBox)
+        renderParticles()
         ensureRunning()
+        if (pool.formedCount === 0) {
+          triggerCopyRevealRef.current?.()
+        }
+      } else {
+        triggerCopyRevealRef.current?.()
       }
     }
 
-    syncMetrics()
-    setCanvasState(false, false, 0)
+    syncMetrics(true)
+    setCanvasState(false, false, 0, 0, 0)
 
     let resizeObserver: ResizeObserver | null = null
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(syncMetrics)
+      resizeObserver = new ResizeObserver(scheduleSyncMetrics)
       resizeObserver.observe(root)
+      const copyNode = copyRef.current
+      const weatherNode = root.querySelector<HTMLElement>('[data-hero-weather]')
+      const lanyardNode = root.querySelector<HTMLElement>('[data-testid="lanyard-presence"]')
+      if (copyNode) resizeObserver.observe(copyNode)
+      if (weatherNode) resizeObserver.observe(weatherNode)
+      if (lanyardNode) resizeObserver.observe(lanyardNode)
     }
+
+    void document.fonts.ready.then(() => {
+      fontsLoadedFlag = true
+      glyphSpriteCache.clear()
+      syncMetrics(true)
+    })
 
     let intersectionObserver: IntersectionObserver | null = null
     if (typeof IntersectionObserver !== 'undefined') {
@@ -743,39 +1110,40 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
     }
 
     document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('resize', syncMetrics)
+    window.addEventListener('resize', scheduleSyncMetrics)
 
     return () => {
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId)
       }
+      if (syncRafId !== 0) {
+        window.cancelAnimationFrame(syncRafId)
+      }
       resizeObserver?.disconnect()
       intersectionObserver?.disconnect()
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      window.removeEventListener('resize', syncMetrics)
+      window.removeEventListener('resize', scheduleSyncMetrics)
+      glyphSpriteCache.clear()
       triggerHeroBurstRef.current = null
+      syncClustersRef.current = null
       clearTelemetryParticlePool(pool)
       ctx.clearRect(0, 0, fieldCanvas.width, fieldCanvas.height)
-      setCanvasState(false, false, 0)
+      setCanvasState(false, false, 0, 0, 0)
     }
   }, [reducedMotion])
 
   useEffect(() => {
-    if (reducedMotion || introPhase !== 'done' || hasTriggeredBurstRef.current) {
+    if (reducedMotion || introPhase === 'loading') {
+      return
+    }
+    if (introPhase === 'done') {
+      syncClustersRef.current?.()
+    }
+    if (hasTriggeredBurstRef.current) {
       return
     }
     hasTriggeredBurstRef.current = true
-    let rafA = 0
-    let rafB = 0
-    rafA = window.requestAnimationFrame(() => {
-      rafB = window.requestAnimationFrame(() => {
-        triggerHeroBurstRef.current?.()
-      })
-    })
-    return () => {
-      window.cancelAnimationFrame(rafA)
-      window.cancelAnimationFrame(rafB)
-    }
+    triggerHeroBurstRef.current?.()
   }, [introPhase, reducedMotion])
 
   // Entrance timeline (waits for IntroLoader morph when active)
@@ -810,7 +1178,12 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         return
       }
 
-      const tl = gsap.timeline({ defaults: { ease: 'power3.out' } })
+      const tl = gsap.timeline({
+        defaults: { ease: 'power3.out' },
+        onComplete: () => {
+          syncClustersRef.current?.()
+        },
+      })
       if (canvas) {
         tl.fromTo(
           canvas,
@@ -845,12 +1218,38 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         )
       }
       if (copy) {
-        tl.fromTo(
-          copy,
-          { autoAlpha: 0, y: 12 },
-          { autoAlpha: 1, y: 0, duration: 0.56 },
-          0.24,
-        )
+        if (cameFromIntroRef.current) {
+          copyRevealedRef.current = false
+          gsap.set(copy, { autoAlpha: 0, y: 0 })
+          const isCompactMorph =
+            typeof window !== 'undefined' &&
+            (window.innerWidth < TELEMETRY_FIELD_CONFIG.MOBILE_BREAKPOINT_PX ||
+              isTouchOrCoarsePointer(
+                window.matchMedia('(pointer: coarse)').matches,
+                navigator.maxTouchPoints || 0,
+              ))
+          const revealCopy = () => {
+            if (copyRevealedRef.current) return
+            copyRevealedRef.current = true
+            gsap.to(copy, {
+              autoAlpha: 1,
+              y: 0,
+              duration: isCompactMorph ? 0.36 : 0.44,
+              ease: 'power1.inOut',
+              overwrite: true,
+              clearProps: 'transform',
+            })
+          }
+          triggerCopyRevealRef.current = revealCopy
+          tl.call(revealCopy, [], isCompactMorph ? 1.85 : 2.3)
+        } else {
+          tl.fromTo(
+            copy,
+            { autoAlpha: 0, y: 12 },
+            { autoAlpha: 1, y: 0, duration: 0.56 },
+            0.24,
+          )
+        }
       }
       if (cta) {
         tl.fromTo(
@@ -890,6 +1289,10 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
           },
           0.28,
         )
+      }
+
+      return () => {
+        triggerCopyRevealRef.current = null
       }
     },
     { scope: rootRef, dependencies: [reducedMotion, shouldRevealHero] },
@@ -937,7 +1340,7 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         gsap.set(root, { clearProps: 'backgroundColor' })
       }
     },
-    { scope: rootRef, dependencies: [reducedMotion] },
+    { scope: rootRef, dependencies: [reducedMotion], revertOnUpdate: true },
   )
 
   // Hero SplitText character repulsion
@@ -947,6 +1350,10 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
       const span0 = nameZeroRef.current
       const span1 = nameOneRef.current
       if (!root || !span0 || !span1) return
+
+      if (reducedMotion || !cursorEnabled) {
+        return
+      }
 
       let cancelled = false
       let split0: SplitText | null = null
@@ -1035,8 +1442,6 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         ]
         measure()
 
-        if (reducedMotion) return
-
         onResize = () => measure()
         onScroll = () => {
           if (pointerInside) {
@@ -1076,7 +1481,11 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         split1?.revert()
       }
     },
-    { scope: rootRef, dependencies: [reducedMotion] },
+    {
+      scope: rootRef,
+      dependencies: [reducedMotion, cursorEnabled],
+      revertOnUpdate: true,
+    },
   )
 
   const handleToggleName = () => {
@@ -1119,6 +1528,8 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
   return (
     <section
       ref={rootRef}
+      data-testid="hero-section"
+      data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
       className="relative flex min-h-svh w-full select-none items-center overflow-hidden bg-base"
     >
       <div
@@ -1142,7 +1553,9 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
         ref={fieldCanvasRef}
         data-testid="hero-telemetry-field"
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+        className={`pointer-events-none absolute inset-0 h-full w-full ${
+          introPhase === 'morphing' ? 'z-[55]' : 'z-[5]'
+        }`}
       />
 
       <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pt-20 pb-10 md:px-12 md:pt-24 md:pb-14">
@@ -1189,17 +1602,21 @@ export function DotSurfaceHero({ introPhase = 'done' }: DotSurfaceHeroProps) {
 
         <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-12 lg:gap-0">
           <div className="min-w-0 lg:col-span-5">
-            <div ref={copyRef} className="max-w-[30rem]">
+            <div ref={copyRef} data-hero-copy className="max-w-[30rem]">
               <p
+                data-hero-copy-tags
                 className="font-display text-[1.0625rem] font-bold leading-relaxed tracking-[0.04em] text-ink sm:text-[1.1875rem]"
                 style={{ fontVariationSettings: '"wght" 700' }}
               >
-                tech<span className="text-accent">, </span>gaming
-                <span className="text-accent">, </span>music
-                <span className="text-accent">, </span>photography
+                tech<span data-hero-copy-accent className="text-accent">, </span>gaming
+                <span data-hero-copy-accent className="text-accent">, </span>music
+                <span data-hero-copy-accent className="text-accent">, </span>photography
               </p>
-              <p className="mt-4 max-w-[43ch] text-pretty font-sans text-[0.975rem] leading-[1.7] text-muted sm:text-[1.03125rem]">
-                <span className="text-ink">I build PCs</span>, always messing around with AI to
+              <p
+                data-hero-copy-body
+                className="mt-4 max-w-[43ch] text-pretty font-sans text-[0.975rem] leading-[1.7] text-muted sm:text-[1.03125rem]"
+              >
+                <span data-hero-copy-ink className="text-ink">I build PCs</span>, always messing around with AI to
                 make cool stuff, and barely ever leave the house. Mostly online, playing games,
                 or stepping out only when something looks worth taking{' '}
                 <span className="whitespace-nowrap">a photo of.</span>

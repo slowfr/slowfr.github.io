@@ -27,6 +27,39 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidPinnedSubmission(data) {
+      return data.pinned is bool
+        && data.pinned == true
+        && data.createdAt is timestamp
+        && data.createdAt == request.time
+        && data.kind is string
+        && (
+          (
+            data.kind == 'note'
+            && data.keys().hasAll(['kind', 'message', 'pinned', 'createdAt'])
+            && data.keys().hasOnly(['kind', 'message', 'pinned', 'createdAt'])
+            && data.message is string
+            && data.message.size() >= 2
+            && data.message.size() <= 280
+          )
+          ||
+          (
+            data.kind == 'song'
+            && data.keys().hasAll(['kind', 'message', 'songTitle', 'artist', 'pinned', 'createdAt'])
+            && data.keys().hasOnly(['kind', 'message', 'songTitle', 'artist', 'link', 'pinned', 'createdAt'])
+            && data.songTitle is string
+            && data.songTitle.size() >= 1
+            && data.songTitle.size() <= 120
+            && data.artist is string
+            && data.artist.size() >= 1
+            && data.artist.size() <= 100
+            && data.message is string
+            && data.message.size() <= 200
+            && (!('link' in data) || (data.link is string && data.link.size() >= 9 && data.link.size() <= 240 && data.link.matches('^https://.*')))
+          )
+        );
+    }
+
     match /site_stats/{statsId} {
       allow get: if isValidId(statsId) && statsId == 'views';
       allow list: if false;
@@ -40,6 +73,13 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
         && incoming().count == existing().count + 1;
       allow delete: if false;
+    }
+
+    match /pinned_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && existing().pinned == true;
+      allow list: if existing().pinned == true;
+      allow create: if isValidId(submissionId) && isValidPinnedSubmission(incoming());
+      allow update, delete: if false;
     }
   }
 }

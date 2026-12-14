@@ -4,6 +4,7 @@ import { CONTACT_EMAIL, socialLinks } from '../data/social'
 import { getOrRecordSiteViews } from '../lib/firebase'
 import { gsap, SplitText } from '../lib/gsap'
 import { formatViewsLabel } from '../utils/viewsCounter'
+import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
 
 export function FooterLinks() {
   const footerRef = useRef<HTMLElement>(null)
@@ -18,6 +19,7 @@ export function FooterLinks() {
     'Copied' | 'Copy unavailable' | null
   >(null)
   const [viewsCount, setViewsCount] = useState<number | null>(null)
+  const cursorEnabled = useCursorInteractionsEnabled()
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -93,51 +95,53 @@ export function FooterLinks() {
           itemSweepTls[index] = null
         }
 
-        itemEntries.forEach(({ el, restColor, chars }, index) => {
-          const onEnter = () => {
-            hoveredByUser[index] = true
-            cancelItemSweep(index)
-            gsap.to(chars, {
-              color: '#d71921',
-              y: -3,
-              duration: 0.24,
-              stagger: 0.02,
-              ease: 'power2.out',
-              overwrite: true,
-            })
-            gsap.to(el, {
-              textDecorationColor: '#d71921',
-              duration: 0.24,
-              ease: 'power2.out',
-              overwrite: 'auto',
-            })
-          }
+        if (cursorEnabled) {
+          itemEntries.forEach(({ el, restColor, chars }, index) => {
+            const onEnter = () => {
+              hoveredByUser[index] = true
+              cancelItemSweep(index)
+              gsap.to(chars, {
+                color: '#d71921',
+                y: -3,
+                duration: 0.24,
+                stagger: 0.02,
+                ease: 'power2.out',
+                overwrite: true,
+              })
+              gsap.to(el, {
+                textDecorationColor: '#d71921',
+                duration: 0.24,
+                ease: 'power2.out',
+                overwrite: 'auto',
+              })
+            }
 
-          const onLeave = () => {
-            cancelItemSweep(index)
-            gsap.to(chars, {
-              color: restColor,
-              y: 0,
-              duration: 0.24,
-              stagger: 0.02,
-              ease: 'power2.out',
-              overwrite: true,
-            })
-            gsap.to(el, {
-              textDecorationColor: 'transparent',
-              duration: 0.24,
-              ease: 'power2.out',
-              overwrite: 'auto',
-            })
-          }
+            const onLeave = () => {
+              cancelItemSweep(index)
+              gsap.to(chars, {
+                color: restColor,
+                y: 0,
+                duration: 0.24,
+                stagger: 0.02,
+                ease: 'power2.out',
+                overwrite: true,
+              })
+              gsap.to(el, {
+                textDecorationColor: 'transparent',
+                duration: 0.24,
+                ease: 'power2.out',
+                overwrite: 'auto',
+              })
+            }
 
-          el.addEventListener('pointerenter', onEnter)
-          el.addEventListener('pointerleave', onLeave)
-          cleanups.push(() => {
-            el.removeEventListener('pointerenter', onEnter)
-            el.removeEventListener('pointerleave', onLeave)
+            el.addEventListener('pointerenter', onEnter)
+            el.addEventListener('pointerleave', onLeave)
+            cleanups.push(() => {
+              el.removeEventListener('pointerenter', onEnter)
+              el.removeEventListener('pointerleave', onLeave)
+            })
           })
-        })
+        }
 
         observer = new IntersectionObserver(
           (entries) => {
@@ -208,7 +212,7 @@ export function FooterLinks() {
         splits.forEach((split) => split.revert())
       }
     },
-    { scope: footerRef, dependencies: [reducedMotion] },
+    { scope: footerRef, dependencies: [reducedMotion, cursorEnabled] },
   )
 
   useGSAP(
@@ -278,7 +282,12 @@ export function FooterLinks() {
   }
 
   return (
-    <footer id="contact" ref={footerRef} className="border-t border-line bg-base">
+    <footer
+      id="contact"
+      ref={footerRef}
+      data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
+      className="border-t border-line bg-base"
+    >
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-12 md:flex-row md:items-center md:justify-between md:px-12 md:py-16">
         <ul className="grid grid-cols-2 gap-x-6 gap-y-3 md:flex md:flex-row md:flex-wrap md:gap-8">
           {socialLinks

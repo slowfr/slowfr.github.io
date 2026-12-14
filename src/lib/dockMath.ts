@@ -9,6 +9,12 @@ export const DOCK_CONFIG = {
   ENTRANCE_DURATION: 1.15,
 } as const
 
+export const DOCK_PROXIMITY = {
+  APPROACH_X: 76,
+  APPROACH_TOP: 52,
+  APPROACH_BOTTOM: 68,
+} as const
+
 export const cl = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x))
 
 export const lerp = (a: number, b: number, k: number) => a + (b - a) * k
@@ -31,6 +37,28 @@ export const bump = (t: number, a: number, b: number) =>
 export const spr = (x: number, w = 9, z = 5) => {
   const c = cl(x)
   return 1 - Math.exp(-z * c) * Math.cos(w * c) * (1 - c * c)
+}
+
+export function computeDockProximityBlend(params: {
+  count: number
+  localX: number
+  localY: number
+}): number {
+  const { count, localX, localY } = params
+  const { BASE, GAP, PAD, HEIGHT } = DOCK_CONFIG
+  const restWidth = count * BASE + Math.max(0, count - 1) * GAP
+  const left = PAD
+  const right = PAD + restWidth
+  const top = (HEIGHT - BASE) / 2
+  const bottom = top + BASE
+
+  const dx = localX < left ? left - localX : localX > right ? localX - right : 0
+  const dy = localY < top ? top - localY : localY > bottom ? localY - bottom : 0
+  const approachY =
+    localY < top ? DOCK_PROXIMITY.APPROACH_TOP : DOCK_PROXIMITY.APPROACH_BOTTOM
+
+  const normDist = Math.hypot(dx / DOCK_PROXIMITY.APPROACH_X, dy / approachY)
+  return sm(1 - normDist)
 }
 
 export interface DockSlotFrame {
@@ -73,7 +101,7 @@ export function computeDockLayoutFrame(params: {
     clickBumps = [],
     reducedMotion = false,
   } = params
-  const { BASE, GAP, PAD, MAGNIFY, FALLOFF, LIFT } = DOCK_CONFIG
+  const { BASE, GAP, PAD, MAGNIFY, FALLOFF, LIFT, HEIGHT } = DOCK_CONFIG
 
   const restWidth = count * BASE + Math.max(0, count - 1) * GAP
   const restDockWidth = restWidth + 2 * PAD
@@ -98,11 +126,13 @@ export function computeDockLayoutFrame(params: {
 
   const totalIconsWidth =
     widths.reduce((acc, w) => acc + w, 0) + Math.max(0, count - 1) * GAP
-  const dockWidth = lerp(DOCK_CONFIG.HEIGHT, totalIconsWidth + 2 * PAD, eio(dk))
+  const dockWidth = lerp(HEIGHT, totalIconsWidth + 2 * PAD, eio(dk))
   const dockLeft = cx - dockWidth / 2
 
   const slots: DockSlotFrame[] = []
   let x = cx - totalIconsWidth / 2
+  const stageCy = HEIGHT / 2
+  const labelGate = sm((hoverBlend - 0.52) / 0.48)
 
   for (let i = 0; i < count; i += 1) {
     const s = scales[i]
@@ -117,15 +147,14 @@ export function computeDockLayoutFrame(params: {
     const scale = Math.max(0.001, s * press * ki)
     const opacity = cl(ki * 1.4)
 
-    const rel =
-      cl((pointerX - cxi) / 76, -1, 1) *
-      hoverBlend *
-      Math.exp(-Math.pow((pointerX - cxi) / 140, 2))
+    const falloffEnv = Math.exp(-Math.pow((pointerX - cxi) / 140, 2))
+    const rel = cl((pointerX - cxi) / 76, -1, 1) * hoverBlend * falloffEnv
+    const relY = cl((pointerY - stageCy) / 56, -1, 1) * hoverBlend * falloffEnv
     const tiltY = rel * 16
-    const tiltX = -5 * Math.abs(rel)
+    const tiltX = -5 * Math.abs(rel) - relY * 7
 
     const labelOpacity =
-      sm((Math.exp(-Math.pow((cxi - pointerX) / 48, 2)) - 0.35) / 0.5) * hoverBlend
+      sm((Math.exp(-Math.pow((cxi - pointerX) / 48, 2)) - 0.35) / 0.5) * labelGate
     const labelTranslateY = -BASE * (s - 1) - lift - 8 * (1 - labelOpacity)
 
     slots.push({
@@ -149,7 +178,7 @@ export function computeDockLayoutFrame(params: {
     dockLeft,
     dockOpacity,
     specX: pointerX - dockLeft,
-    specY: cl(pointerY, -12, DOCK_CONFIG.HEIGHT + 12),
+    specY: cl(pointerY, -12, HEIGHT + 12),
     slots,
   }
 }

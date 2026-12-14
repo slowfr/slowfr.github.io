@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { socialLinks, type SocialLink } from '../data/social'
-import { computeDockLayoutFrame, DOCK_CONFIG } from '../lib/dockMath'
+import {
+  computeDockLayoutFrame,
+  computeDockProximityBlend,
+  DOCK_CONFIG,
+  DOCK_PROXIMITY,
+} from '../lib/dockMath'
+import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
 import { SocialDockIcon } from './SocialDockIcons'
 
 const REST_CONTAINER_WIDTH =
@@ -14,8 +20,6 @@ interface SocialGlassDockProps {
 
 export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
   const stageRef = useRef<HTMLDivElement>(null)
-  const dockRef = useRef<HTMLDivElement>(null)
-  const specRef = useRef<HTMLDivElement>(null)
   const slotRefs = useRef<(HTMLDivElement | null)[]>([])
   const icoRefs = useRef<(HTMLDivElement | null)[]>([])
   const tipRefs = useRef<(HTMLSpanElement | null)[]>([])
@@ -24,6 +28,7 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
   const copyTimerRef = useRef<number | null>(null)
   const activeFeedbackIndexRef = useRef<number | null>(null)
   const refreshFrameRef = useRef<(() => void) | null>(null)
+  const cursorEnabled = useCursorInteractionsEnabled()
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
@@ -51,9 +56,7 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
 
   useEffect(() => {
     const stage = stageRef.current
-    const dock = dockRef.current
-    const spec = specRef.current
-    if (!stage || !dock || !spec) return
+    if (!stage) return
 
     let pointerX = REST_CONTAINER_WIDTH / 2
     let targetPointerX = REST_CONTAINER_WIDTH / 2
@@ -76,12 +79,6 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
         clickBumps,
         reducedMotion,
       })
-
-      dock.style.width = `${frame.dockWidth.toFixed(2)}px`
-      dock.style.transform = `translate3d(${frame.dockLeft.toFixed(2)}px, 0, 0)`
-      dock.style.opacity = frame.dockOpacity.toFixed(3)
-
-      spec.style.background = `radial-gradient(150px 76px at ${frame.specX.toFixed(1)}px ${DOCK_CONFIG.HEIGHT}px, rgba(215, 25, 33, ${(0.22 * hoverBlend).toFixed(3)}), rgba(244, 244, 240, ${(0.08 * hoverBlend).toFixed(3)}) 48%, rgba(255, 255, 255, 0) 100%)`
 
       frame.slots.forEach((slot, i) => {
         const slotEl = slotRefs.current[i]
@@ -167,54 +164,104 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
       }
     }
 
-    let pointerInside = false
+    let pointerActive = false
+    let hasClientPointer = false
+    let lastClientX = 0
+    let lastClientY = 0
 
-    const syncPointer = (event: PointerEvent, isInitialEntry: boolean) => {
-      if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') return
-      const rect = stage.getBoundingClientRect()
-      const nextX = event.clientX - rect.left
-      const nextY = event.clientY - rect.top
-      if (!pointerInside || isInitialEntry) {
-        pointerX = nextX
-        pointerY = nextY
-        pointerInside = true
-      }
-      targetPointerX = nextX
-      targetPointerY = nextY
-      targetHoverBlend = 1
+    const clearProximity = () => {
+      if (!pointerActive && targetHoverBlend === 0) return
+      pointerActive = false
+      targetHoverBlend = 0
       ensureRunning()
     }
 
-    const onPointerEnter = (event: PointerEvent) => {
-      syncPointer(event, true)
+    const updateProximity = (clientX: number, clientY: number) => {
+      const rect = stage.getBoundingClientRect()
+      const maxXPad = DOCK_PROXIMITY.APPROACH_X + 24
+      const maxTopPad = DOCK_PROXIMITY.APPROACH_TOP + 24
+      const maxBottomPad = DOCK_PROXIMITY.APPROACH_BOTTOM + 24
+
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        clientX < rect.left - maxXPad ||
+        clientX > rect.right + maxXPad ||
+        clientY < rect.top - maxTopPad ||
+        clientY > rect.bottom + maxBottomPad
+      ) {
+        clearProximity()
+        return
+      }
+
+      const nextX = clientX - rect.left
+      const nextY = clientY - rect.top
+      const nextBlend = computeDockProximityBlend({
+        count: socialLinks.length,
+        localX: nextX,
+        localY: nextY,
+      })
+
+      if (nextBlend <= 0.001) {
+        clearProximity()
+        return
+      }
+
+      if (!pointerActive && hoverBlend < 0.02) {
+        pointerX = nextX
+        pointerY = nextY
+      }
+      pointerActive = true
+      targetPointerX = nextX
+      targetPointerY = nextY
+      targetHoverBlend = nextBlend
+      ensureRunning()
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      syncPointer(event, false)
+      if (event.pointerType !== 'mouse' && event.pointerType !== 'pen') {
+        clearProximity()
+        return
+      }
+      hasClientPointer = true
+      lastClientX = event.clientX
+      lastClientY = event.clientY
+      updateProximity(event.clientX, event.clientY)
     }
 
-    const onPointerLeave = () => {
-      pointerInside = false
-      targetHoverBlend = 0
-      ensureRunning()
+    const onScroll = () => {
+      if (hasClientPointer && pointerActive) {
+        updateProximity(lastClientX, lastClientY)
+      }
+    }
+
+    const onPointerOut = () => {
+      hasClientPointer = false
+      clearProximity()
     }
 
     applyFrame(0)
     ensureRunning()
 
-    stage.addEventListener('pointerenter', onPointerEnter)
-    stage.addEventListener('pointermove', onPointerMove)
-    stage.addEventListener('pointerleave', onPointerLeave)
+    if (cursorEnabled) {
+      window.addEventListener('pointermove', onPointerMove, { passive: true })
+      window.addEventListener('scroll', onScroll, { passive: true })
+      window.addEventListener('blur', onPointerOut)
+      document.addEventListener('mouseleave', onPointerOut)
+    }
 
     return () => {
       if (rafId !== 0) window.cancelAnimationFrame(rafId)
       triggerBumpRef.current = null
       refreshFrameRef.current = null
-      stage.removeEventListener('pointerenter', onPointerEnter)
-      stage.removeEventListener('pointermove', onPointerMove)
-      stage.removeEventListener('pointerleave', onPointerLeave)
+      if (cursorEnabled) {
+        window.removeEventListener('pointermove', onPointerMove)
+        window.removeEventListener('scroll', onScroll)
+        window.removeEventListener('blur', onPointerOut)
+        document.removeEventListener('mouseleave', onPointerOut)
+      }
     }
-  }, [reducedMotion])
+  }, [reducedMotion, cursorEnabled])
 
   useEffect(() => {
     refreshFrameRef.current?.()
@@ -245,6 +292,7 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
     <div
       ref={stageRef}
       data-testid="social-glass-dock"
+      data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
       aria-label="Social links dock"
       className={`relative block select-none ${align === 'start' ? '-ml-[14px]' : 'mx-auto'}`}
       style={{
@@ -252,28 +300,6 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
         height: `${DOCK_CONFIG.HEIGHT}px`,
       }}
     >
-      {/* Expanded invisible proximity hitbox so approaching the dock magnifies icons early */}
-      <div
-        data-testid="social-dock-hitbox"
-        aria-hidden="true"
-        className="pointer-events-auto absolute -inset-x-10 -top-7 -bottom-4 z-0"
-      />
-
-      {/* Open Hairline Baseline & Subtle Hover Sheen */}
-      <div
-        ref={dockRef}
-        className="pointer-events-none absolute left-0 top-0 z-0 overflow-hidden [mask-image:radial-gradient(88%_82%_at_50%_62%,black_25%,transparent_100%)]"
-        style={{
-          height: `${DOCK_CONFIG.HEIGHT}px`,
-        }}
-      >
-        <div
-          ref={specRef}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-        />
-      </div>
-
       {/* Interactive Layered Glass Icons */}
       <div
         className="relative z-10 h-full w-full"

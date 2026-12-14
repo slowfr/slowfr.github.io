@@ -9,6 +9,11 @@ interface SmoothScrollProviderProps {
 
 export function SmoothScrollProvider({ children }: SmoothScrollProviderProps) {
   useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual'
+    }
+    window.scrollTo(0, 0)
+
     const lenis = new Lenis({
       anchors: true,
       smoothWheel: true,
@@ -17,6 +22,7 @@ export function SmoothScrollProvider({ children }: SmoothScrollProviderProps) {
       wheelMultiplier: 1,
       autoResize: true,
     })
+    lenis.scrollTo(0, { immediate: true })
     setActiveLenis(lenis)
 
     const onScroll = () => ScrollTrigger.update()

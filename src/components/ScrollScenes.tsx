@@ -1,12 +1,13 @@
 import { useGSAP } from '@gsap/react'
 import { type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { pixelPhotos } from 'virtual:pixel-gallery'
-import { Draggable, gsap, ScrollTrigger } from '../lib/gsap'
+import { gsap, ScrollTrigger } from '../lib/gsap'
 import { getLenis } from '../lib/lenis'
 import {
   computeSceneFieldMorph,
   createSceneField,
   dampSceneProgress,
+  interpolateSceneGradient,
   SCENE_PALETTES,
   type SceneFieldPalette,
   type SceneFieldRenderer,
@@ -26,6 +27,7 @@ import {
   resolveSceneScrollContainerHeight,
   SCENE_HOLD_DURATION,
 } from '../utils/scrollHeader'
+import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
 
 interface SceneSpec {
   id: 'tech' | 'gaming' | 'music' | 'photography'
@@ -85,16 +87,19 @@ function SceneFieldBackdrop({
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const washRef = useRef<HTMLDivElement>(null)
   const [webglReady, setWebglReady] = useState(true)
 
   useEffect(() => {
     const wrap = wrapRef.current
     const canvas = canvasRef.current
+    const wash = washRef.current
     if (!wrap || !canvas) return
     let renderer: SceneFieldRenderer | null = null
     let rafId = 0
     let isVisible = true
     let renderedProgress = targetProgressRef.current
+    let lastWashCss = ''
     const startTime = performance.now()
     let lastTime = startTime
 
@@ -110,7 +115,6 @@ function SceneFieldBackdrop({
     }
 
     const drawCurrent = (nowTime: number) => {
-      if (!renderer) return
       const dt = Math.max(0, (nowTime - lastTime) / 1000)
       lastTime = nowTime
       renderedProgress = reducedMotion
@@ -122,7 +126,22 @@ function SceneFieldBackdrop({
         SCENES.length,
         SCENE_HOLD_DURATION,
       )
-      renderer.draw(elapsedSec, morph)
+
+      if (renderer) {
+        renderer.draw(elapsedSec, morph)
+      }
+
+      if (wash) {
+        const grad = interpolateSceneGradient(
+          renderedProgress,
+          SCENES.length,
+          SCENE_HOLD_DURATION,
+        )
+        if (grad.cssBackground !== lastWashCss) {
+          lastWashCss = grad.cssBackground
+          wash.style.backgroundImage = grad.cssBackground
+        }
+      }
     }
 
     const stopLoop = () => {
@@ -133,10 +152,10 @@ function SceneFieldBackdrop({
     }
 
     const startLoop = () => {
-      if (reducedMotion || !isVisible || !renderer || rafId !== 0) return
+      if (reducedMotion || !isVisible || rafId !== 0) return
       lastTime = performance.now()
       const loop = (nowTime: number) => {
-        if (!isVisible || !renderer) {
+        if (!isVisible) {
           rafId = 0
           return
         }
@@ -152,6 +171,8 @@ function SceneFieldBackdrop({
         renderer = createSceneField(canvas)
         if (!renderer) {
           setWebglReady(false)
+          drawCurrent(performance.now())
+          startLoop()
           return
         }
         setWebglReady(true)
@@ -161,13 +182,15 @@ function SceneFieldBackdrop({
       } catch {
         renderer = null
         setWebglReady(false)
+        drawCurrent(performance.now())
+        startLoop()
       }
     }
 
     const onContextLost = (e: Event) => {
       e.preventDefault()
       renderer = null
-      stopLoop()
+      setWebglReady(false)
     }
 
     const onContextRestored = () => {
@@ -212,23 +235,32 @@ function SceneFieldBackdrop({
     }
   }, [reducedMotion, targetProgressRef])
 
-  const fallbackPalette = SCENE_PALETTES[activeIndex] ?? SCENE_PALETTES[0]
+  const initialGradient = interpolateSceneGradient(
+    activeIndex / (SCENES.length - 1 + SCENE_HOLD_DURATION),
+    SCENES.length,
+    SCENE_HOLD_DURATION,
+  )
 
   return (
     <div
       ref={wrapRef}
       aria-hidden="true"
+      data-testid="scene-field-backdrop"
       className="pointer-events-none absolute inset-0 overflow-hidden"
     >
-      {!webglReady && (
-        <div
-          className="absolute inset-0 transition-all duration-700"
-          style={{
-            background: `radial-gradient(65% 65% at 74% 48%, ${fallbackPalette.warm}24 0%, ${fallbackPalette.cool}20 42%, transparent 78%)`,
-          }}
-        />
-      )}
-      <canvas ref={canvasRef} className="block h-full w-full" />
+      <canvas
+        ref={canvasRef}
+        className={`block h-full w-full ${webglReady ? 'opacity-100' : 'opacity-0'}`}
+      />
+      <div
+        ref={washRef}
+        className={`absolute inset-0 transition-opacity duration-300 ${
+          webglReady ? 'opacity-80' : 'opacity-100'
+        }`}
+        style={{
+          backgroundImage: initialGradient.cssBackground,
+        }}
+      />
     </div>
   )
 }
@@ -253,16 +285,36 @@ function DottedItemsLine({ items }: { items: readonly string[] }) {
   )
 }
 
-function CodingSurface({
+type TechMode = 'signal' | 'thermal'
+
+interface TechWave {
+  x: number
+  y: number
+  radius: number
+  maxRadius: number
+  alpha: number
+}
+
+function TechSurface({
   active,
   reducedMotion,
+  cursorEnabled,
 }: {
   active: boolean
   reducedMotion: boolean
+  cursorEnabled: boolean
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [inView, setInView] = useState(true)
+  const [mode, setMode] = useState<TechMode>('signal')
+  const modeRef = useRef<TechMode>(mode)
+  const redrawRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    modeRef.current = mode
+    redrawRef.current?.()
+  }, [mode])
 
   useEffect(() => {
     const wrap = wrapRef.current
@@ -287,10 +339,27 @@ function CodingSurface({
     let width = 0
     let height = 0
     let nodes: CodingNodeSeed[] = []
+    let edges: Array<{ a: number; b: number; dist: number; phase: number }> = []
+    const waves: TechWave[] = []
     let pointerX = -9999
     let pointerY = -9999
     let pointerActive = false
     let rafId = 0
+    let lastTime = performance.now()
+
+    const rebuildEdges = () => {
+      edges = []
+      for (let i = 0; i < nodes.length; i += 1) {
+        const a = nodes[i]
+        for (let j = i + 1; j < nodes.length; j += 1) {
+          const b = nodes[j]
+          const dist = Math.hypot(a.x - b.x, a.y - b.y)
+          if (dist <= 112) {
+            edges.push({ a: i, b: j, dist, phase: ((i * 7 + j * 13) % 100) / 100 })
+          }
+        }
+      }
+    }
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect()
@@ -301,91 +370,177 @@ function CodingSurface({
       canvas.height = Math.round(height * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       nodes = seedCodingNodes(width, height)
+      rebuildEdges()
     }
 
-    const renderFrame = () => {
+    const renderFrame = (dt: number, elapsedSec: number) => {
       ctx.clearRect(0, 0, width, height)
+      const currentMode = modeRef.current
+
+      // Advance active signal waves
+      for (let w = waves.length - 1; w >= 0; w -= 1) {
+        const wave = waves[w]
+        wave.radius += dt * 310
+        wave.alpha = Math.max(0, 1 - wave.radius / Math.max(1, wave.maxRadius))
+        if (wave.alpha <= 0.01) {
+          waves.splice(w, 1)
+        }
+      }
 
       for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i]
         let targetHeat = 0
         if (pointerActive) {
           const d = Math.hypot(node.x - pointerX, node.y - pointerY)
-          if (d < 156) {
-            targetHeat = 1 - d / 156
+          const radius = currentMode === 'thermal' ? 185 : 152
+          if (d < radius) {
+            targetHeat = 1 - d / radius
           }
         }
-        node.heat += (targetHeat - node.heat) * (reducedMotion ? 1 : 0.16)
+        for (let w = 0; w < waves.length; w += 1) {
+          const wave = waves[w]
+          const ringDist = Math.abs(Math.hypot(node.x - wave.x, node.y - wave.y) - wave.radius)
+          if (ringDist < 34) {
+            targetHeat = Math.max(targetHeat, (1 - ringDist / 34) * wave.alpha * 1.15)
+          }
+        }
+        node.heat += (Math.min(1, targetHeat) - node.heat) * (reducedMotion ? 1 : 0.18)
       }
 
-      for (let i = 0; i < nodes.length; i += 1) {
-        const a = nodes[i]
-        for (let j = i + 1; j < nodes.length; j += 1) {
-          const b = nodes[j]
-          const dist = Math.hypot(a.x - b.x, a.y - b.y)
-          if (dist > 106) continue
-          const strength = Math.max(a.heat, b.heat)
-          const alpha = 0.2 + strength * 0.62
-          ctx.strokeStyle =
-            strength > 0.48
-              ? `rgba(215, 25, 33, ${alpha})`
-              : `rgba(244, 244, 240, ${alpha * 0.72})`
-          ctx.lineWidth = strength > 0.48 ? 1.35 : 0.9
-          ctx.beginPath()
-          ctx.moveTo(a.x, a.y)
-          ctx.lineTo(b.x, b.y)
-          ctx.stroke()
+      // Draw faint architectural reference grid inside hardware stage
+      const step = 32
+      ctx.fillStyle = 'rgba(244, 244, 240, 0.08)'
+      for (let gx = step; gx < width; gx += step) {
+        for (let gy = step; gy < height; gy += step) {
+          ctx.fillRect(gx - 0.5, gy - 0.5, 1, 1)
         }
       }
 
+      // Draw traces (orthogonal PCB traces in signal mode, thermal lattice in thermal mode)
+      for (let e = 0; e < edges.length; e += 1) {
+        const edge = edges[e]
+        const a = nodes[edge.a]
+        const b = nodes[edge.b]
+        const strength = Math.max(a.heat, b.heat)
+        const thermalBias = currentMode === 'thermal' ? (a.heat + b.heat) * 0.5 : strength
+        const alpha = 0.15 + thermalBias * 0.68
+
+        ctx.strokeStyle =
+          thermalBias > 0.42
+            ? `rgba(215, 25, 33, ${alpha})`
+            : `rgba(244, 244, 240, ${alpha * 0.66})`
+        ctx.lineWidth = thermalBias > 0.42 ? 1.45 : 0.9
+
+        ctx.beginPath()
+        ctx.moveTo(a.x, a.y)
+        if (currentMode === 'signal') {
+          const elbowX = (a.x + b.x) * 0.5
+          ctx.lineTo(elbowX, a.y)
+          ctx.lineTo(elbowX, b.y)
+        }
+        ctx.lineTo(b.x, b.y)
+        ctx.stroke()
+
+        // Traveling signal packets when a trace is energized or a wave is active
+        if (!reducedMotion && currentMode === 'signal' && (strength > 0.34 || waves.length > 0 && strength > 0.18)) {
+          const tPacket = (elapsedSec * 1.15 + edge.phase) % 1
+          const elbowX = (a.x + b.x) * 0.5
+          let px = b.x
+          let py = b.y
+          if (tPacket < 0.34) {
+            const u = tPacket / 0.34
+            px = a.x + (elbowX - a.x) * u
+            py = a.y
+          } else if (tPacket < 0.67) {
+            const u = (tPacket - 0.34) / 0.33
+            px = elbowX
+            py = a.y + (b.y - a.y) * u
+          } else {
+            const u = (tPacket - 0.67) / 0.33
+            px = elbowX + (b.x - elbowX) * u
+            py = b.y
+          }
+          ctx.fillStyle = 'rgba(244, 244, 240, 0.92)'
+          ctx.beginPath()
+          ctx.arc(px, py, 1.9, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+
+      // Draw expanding wave rings
+      for (let w = 0; w < waves.length; w += 1) {
+        const wave = waves[w]
+        ctx.strokeStyle = `rgba(215, 25, 33, ${wave.alpha * 0.45})`
+        ctx.lineWidth = 1.1
+        ctx.beginPath()
+        ctx.arc(wave.x, wave.y, wave.radius, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+
+      // Draw hardware pins / thermal nodes
       const restRgb = [104, 104, 114] as const
       for (let i = 0; i < nodes.length; i += 1) {
         const node = nodes[i]
         const heatT = Math.min(1, Math.max(0, node.heat))
         const color =
-          heatT > 0.48
+          heatT > 0.44
             ? HERO_CANVAS_CONFIG.ACCENT_RGB
-            : mixRgb(restRgb, HERO_CANVAS_CONFIG.INK_RGB, heatT / 0.48)
-        const radius = 2.4 + heatT * 3.2
+            : mixRgb(restRgb, HERO_CANVAS_CONFIG.INK_RGB, heatT / 0.44)
+        const radius = (currentMode === 'thermal' ? 2.8 : 2.3) + heatT * 3.1
+
+        if (currentMode === 'thermal' && heatT > 0.14) {
+          ctx.fillStyle = `rgba(215, 25, 33, ${heatT * 0.14})`
+          ctx.beginPath()
+          ctx.arc(node.x, node.y, radius * 3.4, 0, Math.PI * 2)
+          ctx.fill()
+        }
+
         ctx.fillStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
         ctx.beginPath()
         ctx.arc(node.x, node.y, radius, 0, Math.PI * 2)
         ctx.fill()
+
+        if (heatT > 0.55) {
+          ctx.strokeStyle = `rgba(244, 244, 240, ${heatT * 0.48})`
+          ctx.lineWidth = 0.9
+          ctx.beginPath()
+          ctx.arc(node.x, node.y, radius + 3.5, 0, Math.PI * 2)
+          ctx.stroke()
+        }
       }
 
       if (pointerActive) {
-        ctx.strokeStyle = 'rgba(215, 25, 33, 0.28)'
+        ctx.strokeStyle = 'rgba(215, 25, 33, 0.36)'
         ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(pointerX, pointerY, 24, 0, Math.PI * 2)
+        ctx.arc(pointerX, pointerY, 22, 0, Math.PI * 2)
         ctx.stroke()
       }
     }
 
     resize()
-    renderFrame()
+    renderFrame(0, 0)
 
     const ro = new ResizeObserver(() => {
       resize()
-      renderFrame()
+      renderFrame(0, 0)
     })
     ro.observe(canvas)
 
-    if (reducedMotion || !active || !inView) {
-      return () => ro.disconnect()
-    }
-
-    const hasActiveHeat = () => {
-      if (pointerActive) return true
+    const hasActivity = () => {
+      if (pointerActive || waves.length > 0) return true
       for (let i = 0; i < nodes.length; i += 1) {
         if (nodes[i].heat > 0.005) return true
       }
       return false
     }
 
-    const tick = () => {
-      renderFrame()
-      if (!hasActiveHeat()) {
+    const startTime = performance.now()
+    const tick = (nowTime: number) => {
+      const dt = Math.min(0.05, Math.max(0, (nowTime - lastTime) / 1000))
+      lastTime = nowTime
+      renderFrame(dt, (nowTime - startTime) / 1000)
+      if (!hasActivity()) {
         rafId = 0
         return
       }
@@ -393,8 +548,41 @@ function CodingSurface({
     }
 
     const ensureRunning = () => {
+      if (reducedMotion || !active || !inView) return
       if (rafId !== 0) return
+      lastTime = performance.now()
       rafId = window.requestAnimationFrame(tick)
+    }
+
+    const spawnSignalWave = (x: number, y: number) => {
+      if (reducedMotion) {
+        pointerX = x
+        pointerY = y
+        pointerActive = true
+        renderFrame(0, 0)
+        return
+      }
+      // Snap wave origin to nearest bus node for crisp hardware routing feel
+      let originX = x
+      let originY = y
+      let bestDist = 48
+      for (let i = 0; i < nodes.length; i += 1) {
+        const d = Math.hypot(nodes[i].x - x, nodes[i].y - y)
+        if (d < bestDist) {
+          bestDist = d
+          originX = nodes[i].x
+          originY = nodes[i].y
+        }
+      }
+      waves.push({
+        x: originX,
+        y: originY,
+        radius: 6,
+        maxRadius: Math.max(width, height) * 0.72,
+        alpha: 1,
+      })
+      if (waves.length > 5) waves.shift()
+      ensureRunning()
     }
 
     const onPointerMove = (e: PointerEvent) => {
@@ -402,172 +590,636 @@ function CodingSurface({
       pointerActive = true
       pointerX = e.clientX - rect.left
       pointerY = e.clientY - rect.top
-      ensureRunning()
+      if (reducedMotion) renderFrame(0, 0)
+      else ensureRunning()
     }
 
     const onPointerLeave = () => {
       pointerActive = false
-      ensureRunning()
+      if (reducedMotion) renderFrame(0, 0)
+      else ensureRunning()
     }
 
-    wrap.addEventListener('pointermove', onPointerMove)
-    wrap.addEventListener('pointerleave', onPointerLeave)
+    const onPointerDown = (e: PointerEvent) => {
+      const targetEl = e.target as HTMLElement | null
+      if (targetEl?.closest('button')) return
+      const rect = canvas.getBoundingClientRect()
+      const lx = e.clientX - rect.left
+      const ly = e.clientY - rect.top
+      pointerX = lx
+      pointerY = ly
+      pointerActive = cursorEnabled && e.pointerType === 'mouse'
+      spawnSignalWave(lx, ly)
+    }
+
+    redrawRef.current = () => {
+      renderFrame(0, 0)
+    }
+
+    if (cursorEnabled) {
+      wrap.addEventListener('pointermove', onPointerMove)
+      wrap.addEventListener('pointerleave', onPointerLeave)
+    }
+    wrap.addEventListener('pointerdown', onPointerDown)
 
     return () => {
+      redrawRef.current = null
       if (rafId !== 0) window.cancelAnimationFrame(rafId)
       ro.disconnect()
-      wrap.removeEventListener('pointermove', onPointerMove)
-      wrap.removeEventListener('pointerleave', onPointerLeave)
+      if (cursorEnabled) {
+        wrap.removeEventListener('pointermove', onPointerMove)
+        wrap.removeEventListener('pointerleave', onPointerLeave)
+      }
+      wrap.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [active, inView, reducedMotion])
+  }, [active, inView, reducedMotion, cursorEnabled])
 
   return (
     <div
       ref={wrapRef}
       data-testid="scene-surface-tech"
-      className="relative h-[200px] w-full overflow-hidden [mask-image:radial-gradient(90%_86%_at_50%_50%,black_58%,transparent_100%)] sm:h-[260px] md:h-[390px]"
+      className="relative h-[205px] w-full overflow-hidden rounded-[3px] border border-ink/12 bg-obsidian/55 sm:h-[260px] md:h-[390px]"
     >
-      <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
-    </div>
-  )
-}
-
-function GamingSurface({ reducedMotion }: { reducedMotion: boolean }) {
-  const cardRef = useRef<HTMLDivElement>(null)
-  const gridRef = useRef<HTMLDivElement>(null)
-  const ringRef = useRef<HTMLDivElement>(null)
-  const puckRef = useRef<HTMLDivElement>(null)
-
-  useGSAP(
-    () => {
-      const card = cardRef.current
-      const grid = gridRef.current
-      const ring = ringRef.current
-      const puck = puckRef.current
-      if (!card || !grid || !ring || !puck) return
-
-      const [draggable] = Draggable.create(puck, {
-        type: 'x,y',
-        bounds: card,
-        onDrag() {
-          gsap.set(grid, { x: this.x * -0.18, y: this.y * -0.18 })
-          const dist = Math.hypot(this.x, this.y)
-          gsap.set(ring, {
-            scale: 1 + Math.min(0.28, dist / 240),
-            borderColor:
-              dist > 28 ? 'rgba(215, 25, 33, 0.5)' : 'rgba(244, 244, 240, 0.16)',
-          })
-        },
-        onRelease() {
-          if (reducedMotion) {
-            gsap.set([puck, grid], { x: 0, y: 0 })
-            gsap.set(ring, { scale: 1, clearProps: 'borderColor' })
-            return
-          }
-          gsap.to(puck, {
-            x: 0,
-            y: 0,
-            duration: 0.7,
-            ease: 'back.out(1.4)',
-            overwrite: true,
-          })
-          gsap.to(grid, {
-            x: 0,
-            y: 0,
-            duration: 0.7,
-            ease: 'power2.out',
-            overwrite: true,
-          })
-          gsap.to(ring, {
-            scale: 1,
-            borderColor: 'rgba(244, 244, 240, 0.16)',
-            duration: 0.55,
-            ease: 'power2.out',
-            overwrite: true,
-          })
-        },
-      })
-
-      return () => {
-        draggable?.kill()
-        gsap.killTweensOf([puck, grid, ring])
-      }
-    },
-    { scope: cardRef, dependencies: [reducedMotion] },
-  )
-
-  return (
-    <div
-      ref={cardRef}
-      data-testid="scene-surface-gaming"
-      className="relative flex h-[200px] w-full select-none items-center justify-center overflow-hidden rounded-[3px] border border-ink/12 bg-obsidian/55 sm:h-[260px] md:h-[390px]"
-    >
-      <div
-        ref={gridRef}
+      <canvas
+        ref={canvasRef}
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-16"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='1' fill='%23f4f4f0' fill-opacity='0.14'/%3E%3C/svg%3E")`,
-          backgroundSize: '24px 24px',
-        }}
+        className={`h-full w-full ${
+          cursorEnabled ? 'cursor-crosshair' : ''
+        } [mask-image:radial-gradient(92%_88%_at_50%_50%,black_62%,transparent_100%)]`}
       />
 
-      {/* Full-field tactical axis lines */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-ink/8"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-ink/8"
-      />
-
-      {/* Calibrated origin target rings */}
-      <div
-        ref={ringRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute h-44 w-44 rounded-full border border-ink/16 sm:h-52 sm:w-52"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute h-24 w-24 rounded-full border border-ink/10 sm:h-28 sm:w-28"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute h-1.5 w-1.5 rounded-full bg-accent/80"
-      />
-
-      <div
-        ref={puckRef}
-        role="presentation"
-        className="relative flex h-14 w-14 cursor-grab items-center justify-center rounded-[3px] border border-ink/55 bg-base/95 active:cursor-grabbing sm:h-16 sm:w-16"
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-1.5 rounded-[2px] border border-accent"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-2.5 bottom-2.5 w-px -translate-x-1/2 bg-ink/65"
-        />
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 left-2.5 right-2.5 h-px -translate-y-1/2 bg-ink/65"
-        />
+      <div className="pointer-events-auto absolute top-3 right-3 z-10 flex items-center gap-1 rounded-[3px] border border-ink/12 bg-base/85 p-1">
+        {(
+          [
+            { id: 'signal', label: 'Signal Trace' },
+            { id: 'thermal', label: 'Thermal Field' },
+          ] as const
+        ).map((opt) => {
+          const selected = mode === opt.id
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => setMode(opt.id)}
+              className={`min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[2px] px-3 font-sans text-xs font-medium transition-colors duration-150 ${
+                selected
+                  ? 'bg-ink text-base'
+                  : 'text-muted hover:text-ink'
+              }`}
+            >
+              {opt.label}
+            </button>
+          )
+        })}
       </div>
     </div>
   )
 }
 
-function MusicSurface({
+type GamingMode = 'targets' | 'free'
+
+interface ArenaTarget {
+  anchorX: number
+  anchorY: number
+  orbitRx: number
+  orbitRy: number
+  speed: number
+  phase: number
+  radius: number
+  x: number
+  y: number
+  respawnDelay: number
+  spawnScale: number
+}
+
+interface ArenaSpark {
+  x: number
+  y: number
+  vx: number
+  vy: number
+  life: number
+  maxLife: number
+  accent: boolean
+}
+
+interface ArenaShock {
+  x: number
+  y: number
+  radius: number
+  alpha: number
+  hit: boolean
+}
+
+function GamingSurface({
   active,
   reducedMotion,
+  cursorEnabled,
 }: {
   active: boolean
   reducedMotion: boolean
+  cursorEnabled: boolean
 }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [inView, setInView] = useState(true)
+  const [mode, setMode] = useState<GamingMode>('targets')
+  const modeRef = useRef<GamingMode>(mode)
+  const redrawRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    modeRef.current = mode
+    redrawRef.current?.()
+  }, [mode])
+
+  useEffect(() => {
+    const wrap = wrapRef.current
+    if (!wrap) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        setInView(entries[0]?.isIntersecting ?? false)
+      },
+      { threshold: 0.05 },
+    )
+    io.observe(wrap)
+    return () => io.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const wrap = wrapRef.current
+    const canvas = canvasRef.current
+    if (!wrap || !canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    let width = 0
+    let height = 0
+    let reticleX = 0
+    let reticleY = 0
+    let aimX = 0
+    let aimY = 0
+    let pointerInside = false
+    let recoil = 0
+    let rafId = 0
+    let lastTime = performance.now()
+    const startTime = lastTime
+
+    let targets: ArenaTarget[] = []
+    const sparks: ArenaSpark[] = []
+    const shocks: ArenaShock[] = []
+
+    const seedTargets = () => {
+      const configs = [
+        { ax: 0.25, ay: 0.36, rx: 0.09, ry: 0.1, sp: 0.85, ph: 0.2, r: 15 },
+        { ax: 0.72, ay: 0.46, rx: 0.09, ry: 0.08, sp: 1.05, ph: 2.1, r: 14 },
+        { ax: 0.32, ay: 0.74, rx: 0.11, ry: 0.08, sp: 0.75, ph: 4.0, r: 16 },
+        { ax: 0.71, ay: 0.74, rx: 0.09, ry: 0.09, sp: 1.15, ph: 5.4, r: 14 },
+      ]
+      targets = configs.map((cfg) => {
+        const x = cfg.ax * width
+        const y = cfg.ay * height
+        return {
+          anchorX: cfg.ax,
+          anchorY: cfg.ay,
+          orbitRx: cfg.rx,
+          orbitRy: cfg.ry,
+          speed: cfg.sp,
+          phase: cfg.ph,
+          radius: cfg.r,
+          x,
+          y,
+          respawnDelay: 0,
+          spawnScale: 1,
+        }
+      })
+    }
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect()
+      width = Math.max(1, Math.round(rect.width))
+      height = Math.max(1, Math.round(rect.height))
+      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      if (!pointerInside) {
+        aimX = width * 0.5
+        aimY = height * 0.5
+        reticleX = aimX
+        reticleY = aimY
+      }
+      seedTargets()
+    }
+
+    const renderFrame = (dt: number, elapsedSec: number) => {
+      ctx.clearRect(0, 0, width, height)
+      const cx = width * 0.5
+      const cy = height * 0.5
+
+      const targetX = pointerInside ? aimX : cx
+      const targetY = pointerInside ? aimY : cy
+      const followRate = reducedMotion ? 1 : Math.min(1, dt * 16)
+      reticleX += (targetX - reticleX) * followRate
+      reticleY += (targetY - reticleY) * followRate
+      recoil = Math.max(0, recoil - dt * 4.5)
+
+      const offsetX = reticleX - cx
+      const offsetY = reticleY - cy
+
+      // Parallax calibrated dot-matrix field
+      const dotGap = 24
+      const parX = (-offsetX * 0.14) % dotGap
+      const parY = (-offsetY * 0.14) % dotGap
+      ctx.fillStyle = 'rgba(244, 244, 240, 0.14)'
+      for (let gx = parX - dotGap; gx < width + dotGap; gx += dotGap) {
+        for (let gy = parY - dotGap; gy < height + dotGap; gy += dotGap) {
+          ctx.fillRect(gx - 0.75, gy - 0.75, 1.5, 1.5)
+        }
+      }
+
+      // Full-field calibration axes
+      ctx.strokeStyle = 'rgba(244, 244, 240, 0.08)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(cx, 0)
+      ctx.lineTo(cx, height)
+      ctx.moveTo(0, cy)
+      ctx.lineTo(width, cy)
+      ctx.stroke()
+
+      // Concentric calibrated rangefinder rings subtly breathing with offset & recoil
+      const minDim = Math.min(width, height)
+      const distNorm = Math.min(1, Math.hypot(offsetX, offsetY) / Math.max(1, minDim * 0.55))
+      const outerRingR = minDim * (0.37 + distNorm * 0.04 + recoil * 0.04)
+      const innerRingR = minDim * (0.2 + recoil * 0.025)
+
+      ctx.strokeStyle =
+        distNorm > 0.22 || recoil > 0.08
+          ? 'rgba(215, 25, 33, 0.44)'
+          : 'rgba(244, 244, 240, 0.15)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.arc(cx - offsetX * 0.05, cy - offsetY * 0.05, outerRingR, 0, Math.PI * 2)
+      ctx.stroke()
+
+      ctx.strokeStyle = 'rgba(244, 244, 240, 0.1)'
+      ctx.beginPath()
+      ctx.arc(cx - offsetX * 0.03, cy - offsetY * 0.03, innerRingR, 0, Math.PI * 2)
+      ctx.stroke()
+
+      // Active targets
+      let lockedTarget: ArenaTarget | null = null
+      if (modeRef.current === 'targets') {
+        for (let i = 0; i < targets.length; i += 1) {
+          const tgt = targets[i]
+          if (tgt.respawnDelay > 0) {
+            tgt.respawnDelay = Math.max(0, tgt.respawnDelay - dt)
+            if (tgt.respawnDelay === 0) {
+              tgt.phase += 1.7
+              tgt.spawnScale = 0.25
+            }
+            continue
+          }
+          tgt.spawnScale = Math.min(1, tgt.spawnScale + dt * 4.5)
+          const tMove = reducedMotion ? 0 : elapsedSec * tgt.speed + tgt.phase
+          tgt.x = tgt.anchorX * width + Math.cos(tMove) * tgt.orbitRx * width
+          tgt.y = tgt.anchorY * height + Math.sin(tMove * 1.15) * tgt.orbitRy * height
+
+          const dToReticle = Math.hypot(tgt.x - reticleX, tgt.y - reticleY)
+          const isLocked = pointerInside && dToReticle <= tgt.radius + 14
+          if (isLocked) lockedTarget = tgt
+
+          const r = tgt.radius * tgt.spawnScale
+          ctx.save()
+          ctx.translate(tgt.x, tgt.y)
+
+          // Diamond tactical target + lock brackets
+          ctx.strokeStyle = isLocked
+            ? 'rgba(215, 25, 33, 0.92)'
+            : 'rgba(244, 244, 240, 0.42)'
+          ctx.lineWidth = isLocked ? 1.5 : 1.1
+          ctx.beginPath()
+          ctx.moveTo(0, -r)
+          ctx.lineTo(r, 0)
+          ctx.lineTo(0, r)
+          ctx.lineTo(-r, 0)
+          ctx.closePath()
+          ctx.stroke()
+
+          ctx.fillStyle = isLocked
+            ? 'rgba(215, 25, 33, 0.9)'
+            : 'rgba(244, 244, 240, 0.65)'
+          ctx.beginPath()
+          ctx.arc(0, 0, 2.2, 0, Math.PI * 2)
+          ctx.fill()
+
+          if (isLocked) {
+            ctx.strokeStyle = 'rgba(244, 244, 240, 0.72)'
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            ctx.arc(0, 0, r + 6, 0, Math.PI * 2)
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
+      }
+
+      // Expanding click shockwaves
+      for (let i = shocks.length - 1; i >= 0; i -= 1) {
+        const sh = shocks[i]
+        sh.radius += dt * (sh.hit ? 190 : 140)
+        sh.alpha = Math.max(0, sh.alpha - dt * 2.6)
+        if (sh.alpha <= 0.01) {
+          shocks.splice(i, 1)
+          continue
+        }
+        ctx.strokeStyle = sh.hit
+          ? `rgba(215, 25, 33, ${sh.alpha})`
+          : `rgba(244, 244, 240, ${sh.alpha * 0.65})`
+        ctx.lineWidth = sh.hit ? 1.6 : 1.1
+        ctx.beginPath()
+        ctx.arc(sh.x, sh.y, sh.radius, 0, Math.PI * 2)
+        ctx.stroke()
+      }
+
+      // Impact sparks
+      for (let i = sparks.length - 1; i >= 0; i -= 1) {
+        const sp = sparks[i]
+        sp.life += dt
+        if (sp.life >= sp.maxLife) {
+          sparks.splice(i, 1)
+          continue
+        }
+        sp.x += sp.vx * dt
+        sp.y += sp.vy * dt
+        sp.vx *= 0.92
+        sp.vy *= 0.92
+        const a = 1 - sp.life / sp.maxLife
+        ctx.fillStyle = sp.accent
+          ? `rgba(215, 25, 33, ${a})`
+          : `rgba(244, 244, 240, ${a * 0.9})`
+        ctx.beginPath()
+        ctx.arc(sp.x, sp.y, 1.8, 0, Math.PI * 2)
+        ctx.fill()
+      }
+
+      // Optical spring-lagged crosshair reticle
+      const halfBox = (lockedTarget ? 21 : 25) + recoil * 8
+      const bracketLen = 7
+      ctx.save()
+      ctx.translate(reticleX, reticleY)
+      ctx.strokeStyle = lockedTarget
+        ? 'rgba(215, 25, 33, 0.95)'
+        : 'rgba(244, 244, 240, 0.85)'
+      ctx.lineWidth = 1.4
+
+      // Four crisp optical corner brackets
+      const corners = [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ] as const
+      ctx.beginPath()
+      for (const [sx, sy] of corners) {
+        ctx.moveTo(sx * halfBox, sy * (halfBox - bracketLen))
+        ctx.lineTo(sx * halfBox, sy * halfBox)
+        ctx.lineTo(sx * (halfBox - bracketLen), sy * halfBox)
+      }
+      ctx.stroke()
+
+      // Fine inner crosshair lines
+      ctx.strokeStyle = 'rgba(244, 244, 240, 0.45)'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(-11, 0)
+      ctx.lineTo(-4, 0)
+      ctx.moveTo(4, 0)
+      ctx.lineTo(11, 0)
+      ctx.moveTo(0, -11)
+      ctx.lineTo(0, -4)
+      ctx.moveTo(0, 4)
+      ctx.lineTo(0, 11)
+      ctx.stroke()
+
+      ctx.fillStyle = 'rgb(215, 25, 33)'
+      ctx.beginPath()
+      ctx.arc(0, 0, lockedTarget ? 2.8 : 2.1, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+
+    resize()
+    renderFrame(0, 0)
+
+    const ro = new ResizeObserver(() => {
+      resize()
+      renderFrame(0, 0)
+    })
+    ro.observe(canvas)
+
+    const isSettledFreeAim = () => {
+      if (modeRef.current === 'targets') return false
+      if (pointerInside || shocks.length > 0 || sparks.length > 0 || recoil > 0.01) {
+        return false
+      }
+      return (
+        Math.hypot(reticleX - width * 0.5, reticleY - height * 0.5) < 0.5
+      )
+    }
+
+    const tick = (nowTime: number) => {
+      const dt = Math.min(0.05, Math.max(0, (nowTime - lastTime) / 1000))
+      lastTime = nowTime
+      renderFrame(dt, (nowTime - startTime) / 1000)
+      if (isSettledFreeAim()) {
+        rafId = 0
+        return
+      }
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    const ensureRunning = () => {
+      if (reducedMotion || !active || !inView) return
+      if (rafId !== 0) return
+      lastTime = performance.now()
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    if (!reducedMotion && active && inView && modeRef.current === 'targets') {
+      ensureRunning()
+    }
+
+    const spawnBurst = (x: number, y: number, hit: boolean) => {
+      shocks.push({ x, y, radius: 6, alpha: 0.9, hit })
+      const count = hit ? 14 : 6
+      for (let i = 0; i < count; i += 1) {
+        const angle = (i / count) * Math.PI * 2 + (i % 2) * 0.25
+        const speed = (hit ? 145 : 75) + (i % 3) * 35
+        sparks.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          life: 0,
+          maxLife: hit ? 0.42 : 0.26,
+          accent: hit ? i % 2 === 0 : i === 0,
+        })
+      }
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      pointerInside = true
+      aimX = Math.max(0, Math.min(width, e.clientX - rect.left))
+      aimY = Math.max(0, Math.min(height, e.clientY - rect.top))
+      if (reducedMotion) renderFrame(0, 0)
+      else ensureRunning()
+    }
+
+    const onPointerLeave = () => {
+      pointerInside = false
+      if (reducedMotion) renderFrame(0, 0)
+      else ensureRunning()
+    }
+
+    const onPointerDown = (e: PointerEvent) => {
+      const targetEl = e.target as HTMLElement | null
+      if (targetEl?.closest('button')) return
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const lx = Math.max(0, Math.min(width, e.clientX - rect.left))
+      const ly = Math.max(0, Math.min(height, e.clientY - rect.top))
+      pointerInside = cursorEnabled && e.pointerType === 'mouse'
+      if (pointerInside) {
+        aimX = lx
+        aimY = ly
+      } else {
+        aimX = width * 0.5
+        aimY = height * 0.5
+      }
+      recoil = 1
+
+      let hitTarget = false
+      if (modeRef.current === 'targets') {
+        for (let i = 0; i < targets.length; i += 1) {
+          const tgt = targets[i]
+          if (tgt.respawnDelay > 0) continue
+          if (Math.hypot(tgt.x - lx, tgt.y - ly) <= tgt.radius + 16) {
+            tgt.respawnDelay = reducedMotion ? 0 : 0.72
+            if (reducedMotion) tgt.phase += 1.6
+            hitTarget = true
+            break
+          }
+        }
+      }
+
+      spawnBurst(lx, ly, hitTarget)
+      if (reducedMotion) {
+        reticleX = pointerInside ? lx : width * 0.5
+        reticleY = pointerInside ? ly : height * 0.5
+        renderFrame(0, 0)
+      } else {
+        ensureRunning()
+      }
+    }
+
+    redrawRef.current = () => {
+      renderFrame(0, 0)
+      if (modeRef.current === 'targets') ensureRunning()
+    }
+
+    if (cursorEnabled) {
+      wrap.addEventListener('pointermove', onPointerMove)
+      wrap.addEventListener('pointerleave', onPointerLeave)
+      wrap.addEventListener('pointercancel', onPointerLeave)
+    }
+    wrap.addEventListener('pointerdown', onPointerDown)
+
+    return () => {
+      redrawRef.current = null
+      if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+      if (cursorEnabled) {
+        wrap.removeEventListener('pointermove', onPointerMove)
+        wrap.removeEventListener('pointerleave', onPointerLeave)
+        wrap.removeEventListener('pointercancel', onPointerLeave)
+      }
+      wrap.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [active, inView, reducedMotion, cursorEnabled])
+
+  return (
+    <div
+      ref={wrapRef}
+      data-testid="scene-surface-gaming"
+      className="relative h-[210px] w-full select-none overflow-hidden rounded-[3px] border border-ink/12 bg-obsidian/55 sm:h-[260px] md:h-[390px]"
+    >
+      <canvas
+        ref={canvasRef}
+        aria-hidden="true"
+        className={`h-full w-full ${cursorEnabled ? 'cursor-crosshair' : ''}`}
+      />
+
+      <div className="pointer-events-auto absolute top-3 right-3 z-10 flex items-center gap-1 rounded-[3px] border border-ink/12 bg-base/85 p-1">
+        {(
+          [
+            { id: 'targets', label: 'Targets' },
+            { id: 'free', label: 'Free Aim' },
+          ] as const
+        ).map((opt) => {
+          const selected = mode === opt.id
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => setMode(opt.id)}
+              className={`min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[2px] px-3 font-sans text-xs font-medium transition-colors duration-150 ${
+                selected ? 'bg-ink text-base' : 'text-muted hover:text-ink'
+              }`}
+            >
+              {opt.label}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+type MusicCadence = 'ambient' | 'breakbeat' | 'sub'
+
+const MUSIC_CADENCE_PARAMS: Record<
+  MusicCadence,
+  { label: string; speed: number; gain: number; waveHarmonic: number }
+> = {
+  ambient: { label: 'Ambient', speed: 0.85, gain: 0.9, waveHarmonic: 3.1 },
+  breakbeat: { label: 'Breakbeat', speed: 2.05, gain: 1.18, waveHarmonic: 6.4 },
+  sub: { label: 'Sub Bass', speed: 1.25, gain: 1.06, waveHarmonic: 2.0 },
+}
+
+function MusicSurface({
+  active,
+  reducedMotion,
+  cursorEnabled,
+}: {
+  active: boolean
+  reducedMotion: boolean
+  cursorEnabled: boolean
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [cadence, setCadence] = useState<MusicCadence>('breakbeat')
+  const cadenceRef = useRef<MusicCadence>(cadence)
+  const pulseTriggerRef = useRef<(() => void) | null>(null)
+  const redrawRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    cadenceRef.current = cadence
+    redrawRef.current?.()
+  }, [cadence])
 
   useEffect(() => {
     const wrap = wrapRef.current
@@ -600,19 +1252,22 @@ function MusicSurface({
 
     const draw = (dt: number) => {
       ctx.clearRect(0, 0, width, height)
-      waveTime += dt
-      pulse = Math.max(0, pulse - dt * 1.85)
+      const cfg = MUSIC_CADENCE_PARAMS[cadenceRef.current]
+      waveTime += dt * cfg.speed
+      pulse = Math.max(0, pulse - dt * 1.75)
       const targetHover = pointerActive ? 1 : 0
       hoverGain += (targetHover - hoverGain) * (dt === 0 ? 1 : Math.min(1, dt * 10))
       if (!pointerActive && hoverGain < 0.005) hoverGain = 0
 
-      const cols = Math.max(28, Math.min(56, Math.round(width / 20)))
+      const cols = Math.max(28, Math.min(58, Math.round(width / 19)))
       const rows = 14
-      const padX = 8
+      const padX = 12
       const padY = 14
       const usableW = Math.max(1, width - padX * 2)
       const usableH = Math.max(1, height - padY * 2)
       const hasInteractivePeak = hoverGain > 0.06 || pulse > 0.04
+
+      const peakPoints: Array<{ x: number; y: number }> = []
 
       for (let c = 0; c < cols; c += 1) {
         const tCol = cols === 1 ? 0.5 : c / (cols - 1)
@@ -635,9 +1290,17 @@ function MusicSurface({
           true,
           waveTime,
         )
-        const level = baseLevel + (hoverLevel - baseLevel) * hoverGain
+        const rawLevel = baseLevel + (hoverLevel - baseLevel) * hoverGain
+        const cadenceContour =
+          cadenceRef.current === 'sub'
+            ? rawLevel * (1.12 - Math.abs(px) * 0.28)
+            : cadenceRef.current === 'breakbeat'
+              ? rawLevel * (0.94 + 0.16 * Math.abs(Math.sin(waveTime * 2.2 + px * 5.0)))
+              : rawLevel * 0.92
+        const level = Math.min(1, cadenceContour * cfg.gain)
         const maxRow = Math.floor(level * (rows - 1))
         const x = padX + tCol * usableW
+        peakPoints.push({ x, y: padY + (1 - level) * usableH })
 
         for (let r = 0; r < rows; r += 1) {
           if (r > maxRow) continue
@@ -650,13 +1313,50 @@ function MusicSurface({
           const color =
             isPeakCap || isPulseAccent
               ? HERO_CANVAS_CONFIG.ACCENT_RGB
-              : mixRgb([72, 72, 80], HERO_CANVAS_CONFIG.INK_RGB, 0.28 + tRow * 0.68)
+              : mixRgb([72, 72, 80], HERO_CANVAS_CONFIG.INK_RGB, 0.26 + tRow * 0.68)
 
           ctx.fillStyle = `rgb(${color[0]}, ${color[1]}, ${color[2]})`
           ctx.beginPath()
-          ctx.arc(x, y, 1.8 + tRow * 0.9, 0, Math.PI * 2)
+          ctx.arc(x, y, 1.75 + tRow * 0.85, 0, Math.PI * 2)
           ctx.fill()
         }
+      }
+
+      // Phase-locked harmonic waveform spline weaving over the bar peaks
+      if (peakPoints.length > 2) {
+        ctx.save()
+        ctx.beginPath()
+        for (let i = 0; i < peakPoints.length; i += 1) {
+          const pt = peakPoints[i]
+          const rippleWave =
+            Math.sin((i / peakPoints.length) * Math.PI * cfg.waveHarmonic + waveTime * 2.4) *
+            (5 + pulse * 10)
+          const wy = Math.max(padY, Math.min(height - padY, pt.y - 6 + rippleWave * 0.45))
+          if (i === 0) ctx.moveTo(pt.x, wy)
+          else {
+            const prev = peakPoints[i - 1]
+            const midX = (prev.x + pt.x) * 0.5
+            ctx.quadraticCurveTo(prev.x, wy, midX, wy)
+          }
+        }
+        ctx.strokeStyle =
+          pulse > 0.18 || hoverGain > 0.15
+            ? 'rgba(215, 25, 33, 0.72)'
+            : 'rgba(244, 244, 240, 0.34)'
+        ctx.lineWidth = 1.25
+        ctx.stroke()
+        ctx.restore()
+      }
+
+      // Shockwave ellipse on pulse
+      if (pulse > 0.03) {
+        const ringX = padX + ((pulseX + 1) * 0.5) * usableW
+        const ringR = (1 - pulse) * Math.max(width, height) * 0.55
+        ctx.strokeStyle = `rgba(215, 25, 33, ${pulse * 0.5})`
+        ctx.lineWidth = 1.2
+        ctx.beginPath()
+        ctx.arc(ringX, height * 0.55, ringR, 0, Math.PI * 2)
+        ctx.stroke()
       }
     }
 
@@ -669,8 +1369,17 @@ function MusicSurface({
     })
     ro.observe(canvas)
 
+    pulseTriggerRef.current = () => {
+      pulseX = 0
+      pulse = 1
+      if (reducedMotion) draw(0)
+    }
+
     if (reducedMotion || !active) {
-      return () => ro.disconnect()
+      return () => {
+        pulseTriggerRef.current = null
+        ro.disconnect()
+      }
     }
 
     const tick = (nowTime: number) => {
@@ -697,10 +1406,12 @@ function MusicSurface({
     }
 
     const onPointerDown = (e: PointerEvent) => {
+      const targetEl = e.target as HTMLElement | null
+      if (targetEl?.closest('button')) return
       const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0) return
       const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1
-      if (e.pointerType === 'mouse') {
+      if (cursorEnabled && e.pointerType === 'mouse') {
         pointerActive = true
         pointerX = nx
       } else {
@@ -710,57 +1421,130 @@ function MusicSurface({
       pulse = 1
     }
 
-    wrap.addEventListener('pointermove', onPointerMove)
-    wrap.addEventListener('pointerleave', onPointerLeave)
-    wrap.addEventListener('pointercancel', onPointerLeave)
+    redrawRef.current = () => {
+      draw(0)
+    }
+
+    if (cursorEnabled) {
+      wrap.addEventListener('pointermove', onPointerMove)
+      wrap.addEventListener('pointerleave', onPointerLeave)
+      wrap.addEventListener('pointercancel', onPointerLeave)
+    }
     wrap.addEventListener('pointerdown', onPointerDown)
 
     return () => {
+      redrawRef.current = null
+      pulseTriggerRef.current = null
       if (rafId !== 0) window.cancelAnimationFrame(rafId)
       ro.disconnect()
-      wrap.removeEventListener('pointermove', onPointerMove)
-      wrap.removeEventListener('pointerleave', onPointerLeave)
-      wrap.removeEventListener('pointercancel', onPointerLeave)
+      if (cursorEnabled) {
+        wrap.removeEventListener('pointermove', onPointerMove)
+        wrap.removeEventListener('pointerleave', onPointerLeave)
+        wrap.removeEventListener('pointercancel', onPointerLeave)
+      }
       wrap.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [active, reducedMotion])
+  }, [active, reducedMotion, cursorEnabled])
 
   return (
-    <div
-      ref={wrapRef}
-      data-testid="scene-surface-music"
-      className="relative h-[170px] w-full cursor-crosshair overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)] sm:h-[220px] md:h-[270px]"
-    >
-      <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
+    <div className="flex w-full flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1 rounded-[3px] border border-ink/12 bg-obsidian/65 p-1">
+          {(['ambient', 'breakbeat', 'sub'] as const).map((key) => {
+            const selected = cadence === key
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setCadence(key)}
+                className={`min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[2px] px-3 font-sans text-xs font-medium transition-colors duration-150 ${
+                  selected ? 'bg-ink text-base' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {MUSIC_CADENCE_PARAMS[key].label}
+              </button>
+            )
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => pulseTriggerRef.current?.()}
+          className="min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[3px] border border-ink/18 bg-obsidian/70 px-4 font-sans text-xs font-medium text-ink transition-colors duration-150 hover:border-accent/70 hover:text-accent"
+        >
+          Pulse
+        </button>
+      </div>
+
+      <div
+        ref={wrapRef}
+        data-testid="scene-surface-music"
+        className={`relative h-[165px] w-full overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_4%,black_96%,transparent)] sm:h-[210px] md:h-[250px] ${
+          cursorEnabled ? 'cursor-crosshair' : ''
+        }`}
+      >
+        <canvas ref={canvasRef} aria-hidden="true" className="h-full w-full" />
+      </div>
     </div>
   )
 }
 
-function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
-  const linkRef = useRef<HTMLAnchorElement>(null)
+type GuideMode = 'thirds' | 'cross'
+type ToneMode = 'natural' | 'mono' | 'warm'
+
+function PhotographySurface({
+  reducedMotion,
+  cursorEnabled,
+}: {
+  reducedMotion: boolean
+  cursorEnabled: boolean
+}) {
+  const stageRef = useRef<HTMLDivElement>(null)
   const outerRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const reticleRef = useRef<HTMLDivElement>(null)
   const [imgBroken, setImgBroken] = useState(false)
+  const [guideMode, setGuideMode] = useState<GuideMode>('thirds')
+  const [toneMode, setToneMode] = useState<ToneMode>('mono')
+  const [afFlash, setAfFlash] = useState(false)
+  const afTimerRef = useRef<number>(0)
   const previewPhoto = pixelPhotos[0] ?? null
+
+  const triggerAfLock = useCallback(() => {
+    if (afTimerRef.current !== 0) window.clearTimeout(afTimerRef.current)
+    setAfFlash(true)
+    afTimerRef.current = window.setTimeout(() => {
+      afTimerRef.current = 0
+      setAfFlash(false)
+    }, 320)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (afTimerRef.current !== 0) window.clearTimeout(afTimerRef.current)
+    }
+  }, [])
 
   useGSAP(
     () => {
-      const link = linkRef.current
+      const stage = stageRef.current
       const outer = outerRef.current
       const inner = innerRef.current
       const reticle = reticleRef.current
-      if (!link || !outer || !inner || !reticle || reducedMotion) return
+      if (!stage || !outer || !inner || !reticle || reducedMotion || !cursorEnabled) {
+        return
+      }
 
-      const outerX = gsap.quickTo(outer, 'x', { duration: 0.6, ease: 'power3.out' })
-      const outerY = gsap.quickTo(outer, 'y', { duration: 0.6, ease: 'power3.out' })
-      const innerX = gsap.quickTo(inner, 'x', { duration: 0.6, ease: 'power3.out' })
-      const innerY = gsap.quickTo(inner, 'y', { duration: 0.6, ease: 'power3.out' })
-      const reticleX = gsap.quickTo(reticle, 'x', { duration: 0.5, ease: 'power3.out' })
-      const reticleY = gsap.quickTo(reticle, 'y', { duration: 0.5, ease: 'power3.out' })
+      const outerX = gsap.quickTo(outer, 'x', { duration: 0.55, ease: 'power3.out' })
+      const outerY = gsap.quickTo(outer, 'y', { duration: 0.55, ease: 'power3.out' })
+      const innerX = gsap.quickTo(inner, 'x', { duration: 0.55, ease: 'power3.out' })
+      const innerY = gsap.quickTo(inner, 'y', { duration: 0.55, ease: 'power3.out' })
+      const reticleX = gsap.quickTo(reticle, 'x', { duration: 0.45, ease: 'power3.out' })
+      const reticleY = gsap.quickTo(reticle, 'y', { duration: 0.45, ease: 'power3.out' })
 
       const onPointerMove = (e: PointerEvent) => {
-        const rect = link.getBoundingClientRect()
+        const rect = stage.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return
         const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1
         const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1
@@ -781,93 +1565,197 @@ function PhotographySurface({ reducedMotion }: { reducedMotion: boolean }) {
         reticleY(0)
       }
 
-      link.addEventListener('pointermove', onPointerMove)
-      link.addEventListener('pointerleave', onPointerLeave)
+      stage.addEventListener('pointermove', onPointerMove)
+      stage.addEventListener('pointerleave', onPointerLeave)
 
       return () => {
-        link.removeEventListener('pointermove', onPointerMove)
-        link.removeEventListener('pointerleave', onPointerLeave)
+        stage.removeEventListener('pointermove', onPointerMove)
+        stage.removeEventListener('pointerleave', onPointerLeave)
         gsap.set([outer, inner, reticle], { clearProps: 'x,y' })
       }
     },
-    { scope: linkRef, dependencies: [reducedMotion] },
+    { scope: stageRef, dependencies: [reducedMotion, cursorEnabled] },
   )
 
   const lensReadout = previewPhoto?.specs
     ? previewPhoto.specs.split(' · ').slice(0, 2).join(' · ')
     : '24mm · f/1.9'
 
+  const imgToneClass =
+    toneMode === 'mono'
+      ? 'opacity-35 grayscale group-hover:opacity-50'
+      : toneMode === 'warm'
+        ? 'opacity-45 sepia-[0.38] contrast-110 group-hover:opacity-60'
+        : 'opacity-42 grayscale-0 group-hover:opacity-58'
+
   return (
-    <a
-      ref={linkRef}
-      href="#photos"
-      aria-label="Open the photo gallery"
-      data-testid="scene-surface-photography"
-      className="group relative block h-[210px] w-full overflow-hidden rounded-[3px] border border-ink/16 bg-obsidian/80 transition-colors duration-200 hover:border-ink/30 sm:h-[265px] md:h-[375px]"
-    >
-      {previewPhoto && !imgBroken && (
-        <img
-          src={previewPhoto.src}
-          alt=""
-          aria-hidden="true"
-          referrerPolicy="no-referrer"
-          onError={() => setImgBroken(true)}
-          className={`pointer-events-none absolute inset-0 h-full w-full object-cover opacity-28 grayscale transition-all duration-500 group-hover:opacity-45 group-hover:grayscale-0 ${
-            reducedMotion ? '' : 'group-hover:scale-[1.02]'
-          }`}
-        />
-      )}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-obsidian/95 via-base/40 to-base/60"
-      />
+    <div data-testid="scene-surface-photography" className="flex w-full flex-col gap-2.5">
+      {/* Sibling viewfinder controls bar above the optical frame (never nested inside <a>) */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1 rounded-[3px] border border-ink/14 bg-obsidian/70 p-1">
+          {(
+            [
+              { id: 'thirds', label: 'Thirds' },
+              { id: 'cross', label: 'Cross' },
+            ] as const
+          ).map((g) => {
+            const selected = guideMode === g.id
+            return (
+              <button
+                key={g.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setGuideMode(g.id)
+                  triggerAfLock()
+                }}
+                className={`min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 font-sans text-[11px] font-medium transition-colors duration-150 sm:px-3 sm:text-xs ${
+                  selected ? 'bg-ink text-base' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {g.label}
+              </button>
+            )
+          })}
+        </div>
 
-      {/* Rule of thirds viewfinder guides */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-6 left-1/3 w-px bg-ink/14"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-6 left-2/3 w-px bg-ink/14"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-6 top-1/3 h-px bg-ink/14"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-6 top-2/3 h-px bg-ink/14"
-      />
+        <div className="flex items-center gap-1 rounded-[3px] border border-ink/14 bg-obsidian/70 p-1">
+          {(
+            [
+              { id: 'natural', label: 'Natural' },
+              { id: 'mono', label: 'Mono' },
+              { id: 'warm', label: 'Warm' },
+            ] as const
+          ).map((t) => {
+            const selected = toneMode === t.id
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setToneMode(t.id)
+                  triggerAfLock()
+                }}
+                className={`min-h-[40px] shrink-0 cursor-pointer whitespace-nowrap rounded-[2px] px-2.5 font-sans text-[11px] font-medium transition-colors duration-150 sm:px-3 sm:text-xs ${
+                  selected ? 'bg-ink text-base' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {t.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
 
       <div
-        ref={outerRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-5 rounded-[2px] border border-ink/18"
-      />
-      <div
-        ref={innerRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-11 rounded-[2px] border border-ink/12"
-      />
-      <div
-        ref={reticleRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border border-accent/85 sm:h-24 sm:w-24"
+        ref={stageRef}
+        className="group relative h-[195px] w-full overflow-hidden rounded-[3px] border border-ink/16 bg-obsidian/85 transition-colors duration-200 hover:border-ink/30 sm:h-[250px] md:h-[345px]"
       >
-        <span className="absolute left-1/2 top-3 bottom-3 w-px -translate-x-1/2 bg-ink/55" />
-        <span className="absolute top-1/2 left-3 right-3 h-px -translate-y-1/2 bg-ink/55" />
-      </div>
+        {/* Interactive gallery entry covering the viewfinder body */}
+        <a
+          href="#photos"
+          aria-label="Open the photo gallery"
+          onClick={() => triggerAfLock()}
+          className={`absolute inset-0 z-10 block focus-visible:outline-none ${
+            cursorEnabled ? 'cursor-crosshair' : 'cursor-pointer'
+          }`}
+        >
+          {previewPhoto && !imgBroken ? (
+            <img
+              src={previewPhoto.src}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              onError={() => setImgBroken(true)}
+              className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-all duration-500 ${imgToneClass} ${
+                reducedMotion ? '' : 'group-hover:scale-[1.02]'
+              }`}
+            />
+          ) : (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 bg-gradient-to-br from-surface via-obsidian to-base"
+            />
+          )}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-t from-obsidian/95 via-base/35 to-base/65"
+          />
+        </a>
 
-      <div className="pointer-events-none absolute inset-x-6 bottom-4 flex items-center justify-between">
-        <span className="font-display text-xs tabular-nums tracking-wider text-ink/90">
-          {lensReadout}
-        </span>
-        <span className="font-sans text-xs font-medium text-ink transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent">
-          Photos →
-        </span>
+        {/* Optical viewfinder guides */}
+        {guideMode === 'thirds' ? (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-5 left-1/3 z-10 w-px bg-ink/15"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-5 left-2/3 z-10 w-px bg-ink/15"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-5 top-1/3 z-10 h-px bg-ink/15"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-5 top-2/3 z-10 h-px bg-ink/15"
+            />
+          </>
+        ) : (
+          <>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-5 left-1/2 z-10 w-px bg-ink/18"
+            />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-5 top-1/2 z-10 h-px bg-ink/18"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-32 w-32 -translate-x-1/2 -translate-y-1/2 rounded-full border border-ink/14 sm:h-36 sm:w-36"
+            />
+          </>
+        )}
+
+        <div
+          ref={outerRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-4 z-10 rounded-[2px] border border-ink/18 sm:inset-5"
+        />
+        <div
+          ref={innerRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-9 z-10 rounded-[2px] border border-ink/12 sm:inset-11"
+        />
+
+        <div
+          ref={reticleRef}
+          aria-hidden="true"
+          className={`pointer-events-none absolute left-1/2 top-1/2 z-10 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border transition-transform duration-200 sm:h-24 sm:w-24 ${
+            afFlash ? 'scale-90 border-accent' : 'scale-100 border-accent/85'
+          }`}
+        >
+          <span className="absolute left-1/2 top-3 bottom-3 w-px -translate-x-1/2 bg-ink/60" />
+          <span className="absolute top-1/2 left-3 right-3 h-px -translate-y-1/2 bg-ink/60" />
+        </div>
+
+        <div className="pointer-events-none absolute inset-x-5 bottom-3 z-20 flex items-center justify-between">
+          <span className="font-display text-xs tabular-nums tracking-wider text-ink/90">
+            {lensReadout}
+          </span>
+          <a
+            href="#photos"
+            className="pointer-events-auto inline-flex min-h-[40px] items-center font-sans text-xs font-medium text-ink transition-transform duration-200 hover:translate-x-0.5 hover:text-accent"
+          >
+            Photos →
+          </a>
+        </div>
       </div>
-    </a>
+    </div>
   )
 }
 
@@ -875,10 +1763,12 @@ function SceneBody({
   scene,
   active,
   reducedMotion,
+  cursorEnabled,
 }: {
   scene: SceneSpec
   active: boolean
   reducedMotion: boolean
+  cursorEnabled: boolean
 }) {
   const { palette } = scene
 
@@ -922,7 +1812,7 @@ function SceneBody({
         </div>
 
         <div data-scene-surface className="min-w-0 will-change-transform md:col-span-7">
-          <CodingSurface active={active} reducedMotion={reducedMotion} />
+          <TechSurface active={active} reducedMotion={reducedMotion} cursorEnabled={cursorEnabled} />
         </div>
       </div>
     )
@@ -935,7 +1825,7 @@ function SceneBody({
           data-scene-surface
           className="order-2 min-w-0 will-change-transform md:order-1 md:col-span-7"
         >
-          <GamingSurface reducedMotion={reducedMotion} />
+          <GamingSurface active={active} reducedMotion={reducedMotion} cursorEnabled={cursorEnabled} />
         </div>
 
         <div className="order-1 min-w-0 md:order-2 md:col-span-5">
@@ -988,8 +1878,8 @@ function SceneBody({
 
   if (scene.id === 'music') {
     return (
-      <div className="flex w-full flex-col gap-5 sm:gap-7">
-        <div className="grid w-full grid-cols-1 items-end gap-4 border-b border-ink/10 pb-5 md:grid-cols-12 md:gap-10 md:pb-6">
+      <div className="flex w-full flex-col gap-5 sm:gap-6">
+        <div className="grid w-full grid-cols-1 items-end gap-4 border-b border-ink/10 pb-4 md:grid-cols-12 md:gap-10 md:pb-5">
           <div className="min-w-0 md:col-span-5">
             <div data-scene-index className="mb-2.5 flex items-center gap-3 will-change-transform">
               <span
@@ -1026,7 +1916,7 @@ function SceneBody({
         </div>
 
         <div data-scene-surface className="w-full will-change-transform">
-          <MusicSurface active={active} reducedMotion={reducedMotion} />
+          <MusicSurface active={active} reducedMotion={reducedMotion} cursorEnabled={cursorEnabled} />
         </div>
       </div>
     )
@@ -1073,7 +1963,7 @@ function SceneBody({
       </div>
 
       <div data-scene-surface className="min-w-0 will-change-transform md:col-span-6">
-        <PhotographySurface reducedMotion={reducedMotion} />
+        <PhotographySurface reducedMotion={reducedMotion} cursorEnabled={cursorEnabled} />
       </div>
     </div>
   )
@@ -1092,6 +1982,7 @@ export function ScrollScenes() {
   )
   const scheduleMagneticCheckRef = useRef<(() => void) | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
+  const cursorEnabled = useCursorInteractionsEnabled()
   const [isTouchDevice, setIsTouchDevice] = useState<boolean>(() =>
     detectTouchOrCoarseDevice(),
   )
@@ -1466,26 +2357,35 @@ export function ScrollScenes() {
   )
 
   if (reducedMotion) {
+    const slices = SCENES.length - 1
+    const total = slices + SCENE_HOLD_DURATION
     return (
       <div id="scenes" className="bg-base">
-        {SCENES.map((scene) => (
-          <section
-            key={scene.id}
-            data-reduced-scene={scene.id}
-            className="relative mx-auto w-full max-w-6xl border-t border-line px-6 py-16 md:px-12 md:py-24"
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background: `radial-gradient(55% 65% at 76% 50%, ${scene.palette.warm}1c 0%, ${scene.palette.cool}14 48%, transparent 80%)`,
-              }}
-            />
-            <div className="relative z-10">
-              <SceneBody scene={scene} active reducedMotion />
-            </div>
-          </section>
-        ))}
+        {SCENES.map((scene, index) => {
+          const grad = interpolateSceneGradient(
+            index / total,
+            SCENES.length,
+            SCENE_HOLD_DURATION,
+          )
+          return (
+            <section
+              key={scene.id}
+              data-reduced-scene={scene.id}
+              className="relative mx-auto w-full max-w-6xl border-t border-line px-6 py-16 md:px-12 md:py-24"
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  backgroundImage: grad.cssBackground,
+                }}
+              />
+              <div className="relative z-10">
+                <SceneBody scene={scene} active reducedMotion cursorEnabled={cursorEnabled} />
+              </div>
+            </section>
+          )
+        })}
       </div>
     )
   }
@@ -1495,6 +2395,7 @@ export function ScrollScenes() {
       id="scenes"
       ref={sectionRef}
       data-testid="scroll-scenes"
+      data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
       data-active-scene={SCENES[activeIndex]?.id ?? 'tech'}
       className="relative h-svh w-full overflow-hidden border-t border-line bg-base"
     >
@@ -1567,6 +2468,7 @@ export function ScrollScenes() {
                 scene={scene}
                 active={index === activeIndex}
                 reducedMotion={false}
+                cursorEnabled={cursorEnabled}
               />
             </div>
           ))}

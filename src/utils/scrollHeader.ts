@@ -7,11 +7,36 @@ export const DESKTOP_SCENE_DISTANCE_MAX_PX = 300
 export const TOUCH_SCENE_DISTANCE_FACTOR = 1.52
 export const TOUCH_MIN_SCENE_DISTANCE_PX = 520
 
+export const DESKTOP_CURSOR_MIN_WIDTH_PX = 1024
+
+export interface CursorInteractionCapabilityInput {
+  hoverHover: boolean
+  pointerFine: boolean
+  coarseMatches: boolean
+  maxTouchPoints: number
+  viewportWidth: number
+}
+
 export function isTouchOrCoarsePointer(
   coarseMatches: boolean,
   maxTouchPoints: number,
 ): boolean {
   return Boolean(coarseMatches) || (Number.isFinite(maxTouchPoints) && maxTouchPoints > 0)
+}
+
+export function shouldEnableCursorInteractions({
+  hoverHover,
+  pointerFine,
+  coarseMatches,
+  maxTouchPoints,
+  viewportWidth,
+}: CursorInteractionCapabilityInput): boolean {
+  if (!hoverHover || !pointerFine) return false
+  if (isTouchOrCoarsePointer(coarseMatches, maxTouchPoints)) return false
+  if (!Number.isFinite(viewportWidth) || viewportWidth < DESKTOP_CURSOR_MIN_WIDTH_PX) {
+    return false
+  }
+  return true
 }
 
 export function detectTouchOrCoarseDevice(): boolean {
@@ -22,6 +47,27 @@ export function detectTouchOrCoarseDevice(): boolean {
   const touchPoints =
     typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0
   return isTouchOrCoarsePointer(coarseMatches, touchPoints)
+}
+
+export function detectCursorInteractionsEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  const hasMatchMedia = typeof window.matchMedia === 'function'
+  const hoverHover = hasMatchMedia && window.matchMedia('(hover: hover)').matches
+  const pointerFine = hasMatchMedia && window.matchMedia('(pointer: fine)').matches
+  const coarseMatches = hasMatchMedia && window.matchMedia('(pointer: coarse)').matches
+  const maxTouchPoints =
+    typeof navigator !== 'undefined' ? (navigator.maxTouchPoints ?? 0) : 0
+  const viewportWidth =
+    typeof document !== 'undefined' && document.documentElement?.clientWidth > 0
+      ? document.documentElement.clientWidth
+      : window.innerWidth
+  return shouldEnableCursorInteractions({
+    hoverHover,
+    pointerFine,
+    coarseMatches,
+    maxTouchPoints,
+    viewportWidth,
+  })
 }
 
 export function resolveSceneScrollContainerHeight(
@@ -61,14 +107,23 @@ export function computeScenePinDistance(
   return sceneCount * perScene
 }
 
-export type StickyHeaderLabel = 'slowframes' | SceneId | 'photos'
+export type StickyHeaderLabel =
+  | 'slowframes'
+  | SceneId
+  | 'songs'
+  | 'photos'
+  | 'quotes'
+  | 'notes'
 
 export interface StickyHeaderScrollParams {
   scrollY: number
   viewportHeight: number
   scenesStart: number | null
   scenesEnd: number | null
+  songsTop?: number | null
   photosTop: number | null
+  quotesTop?: number | null
+  notesTop?: number | null
   reducedMotion: boolean
   stackedSceneTops?: readonly { id: SceneId; top: number }[]
 }
@@ -78,14 +133,29 @@ export function resolveStickyHeaderLabel({
   viewportHeight,
   scenesStart,
   scenesEnd,
+  songsTop = null,
   photosTop,
+  quotesTop = null,
+  notesTop = null,
   reducedMotion,
   stackedSceneTops = [],
 }: StickyHeaderScrollParams): StickyHeaderLabel {
   const triggerLine = scrollY + Math.max(0, viewportHeight) * 0.42
 
+  if (notesTop !== null && triggerLine >= notesTop) {
+    return 'notes'
+  }
+
+  if (quotesTop !== null && triggerLine >= quotesTop) {
+    return 'quotes'
+  }
+
   if (photosTop !== null && triggerLine >= photosTop) {
     return 'photos'
+  }
+
+  if (songsTop !== null && triggerLine >= songsTop) {
+    return 'songs'
   }
 
   if (reducedMotion && stackedSceneTops.length > 0) {
@@ -168,8 +238,49 @@ export function computeMagneticOffset(
 }
 
 export function resolveStickyHeaderHref(label: StickyHeaderLabel): string {
+  if (label === 'songs') return '#songs'
   if (label === 'photos') return '#photos'
+  if (label === 'quotes') return '#quotes'
+  if (label === 'notes') return '#notes'
   if (label === 'slowframes') return '#'
   return '#scenes'
 }
+
+export const ANCHOR_SECTION_IDS = ['songs', 'photos', 'quotes', 'notes'] as const
+export type AnchorSectionId = (typeof ANCHOR_SECTION_IDS)[number]
+
+export function resolveAnchorSectionId(
+  pathname: string,
+  hash: string,
+): AnchorSectionId | null {
+  const cleanHash = hash.trim().toLowerCase().replace(/^#\/?/, '')
+  if (
+    cleanHash === 'songs' ||
+    cleanHash === 'photos' ||
+    cleanHash === 'quotes' ||
+    cleanHash === 'notes'
+  ) {
+    return cleanHash
+  }
+
+  const cleanPath = pathname.replace(/\/+$/, '').toLowerCase()
+  if (cleanPath === '/quotes') return 'quotes'
+  if (cleanPath === '/songs') return 'songs'
+  if (cleanPath === '/photos') return 'photos'
+  if (cleanPath === '/notes') return 'notes'
+  return null
+}
+
+export function shouldClearAnchorHashOnLoad(hash: string): boolean {
+  const normalized = hash.trim().toLowerCase().replace(/^#\/?/, '')
+  return (
+    normalized === 'songs' ||
+    normalized === 'photos' ||
+    normalized === 'quotes' ||
+    normalized === 'notes' ||
+    normalized === 'scenes' ||
+    normalized === 'contact'
+  )
+}
+
 

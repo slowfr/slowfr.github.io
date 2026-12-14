@@ -19,10 +19,17 @@ import {
   CUTSCENE_LINES,
   pickCutsceneLine,
 } from '../utils/introLoader'
-import { AsciiEyeCanvas } from './AsciiEyeCanvas'
+import {
+  buildFallbackAsciiEyeSplit,
+  type AsciiEyeSplitPayload,
+} from '../utils/telemetryField'
+import {
+  AsciiEyeCanvas,
+  type AsciiEyeCanvasHandle,
+} from './AsciiEyeCanvas'
 
 interface IntroLoaderProps {
-  onMorphStart: () => void
+  onMorphStart: (eyeSplit: AsciiEyeSplitPayload | null) => void
   onComplete: () => void
 }
 
@@ -48,6 +55,7 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
   const graffitiRef = useRef<HTMLSpanElement>(null)
   const dotoMorphRef = useRef<HTMLSpanElement>(null)
   const eyeWrapRef = useRef<HTMLDivElement>(null)
+  const eyeCanvasRef = useRef<AsciiEyeCanvasHandle>(null)
   const footerRef = useRef<HTMLDivElement>(null)
 
   const [cutsceneLine] = useState<string>(() => pickCutsceneLine(CUTSCENE_LINES))
@@ -258,8 +266,12 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
   const triggerMorph = useCallback(() => {
     if (morphStartedRef.current) return
     morphStartedRef.current = true
+    const eyeSplit = reducedMotion
+      ? null
+      : (eyeCanvasRef.current?.captureEyeSplit() ??
+        buildFallbackAsciiEyeSplit(window.innerWidth, window.innerHeight))
     setStage('morphing')
-    callbacksRef.current.onMorphStart()
+    callbacksRef.current.onMorphStart(eyeSplit)
 
     const rootEl = rootRef.current
     const backdropEl = backdropRef.current
@@ -334,13 +346,13 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
     })
 
     if (backdropEl) {
-      tl.to(backdropEl, { opacity: 0, duration: 0.48, ease: 'power2.out' }, 0)
+      tl.to(backdropEl, { opacity: 0, duration: 0.36, ease: 'power2.out' }, 0)
     }
     if (eyeEl) {
-      tl.to(eyeEl, { opacity: 0, y: 12, duration: 0.34, ease: 'power2.out' }, 0)
+      tl.to(eyeEl, { opacity: 0, duration: 0.08, ease: 'none' }, 0)
     }
     if (footerEl) {
-      tl.to(footerEl, { opacity: 0, y: 12, duration: 0.3, ease: 'power2.out' }, 0)
+      tl.to(footerEl, { opacity: 0, y: 12, duration: 0.24, ease: 'power2.out' }, 0)
     }
 
     tl.set(graffitiEl, {
@@ -354,7 +366,6 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
           y: dy,
           scale,
           opacity: 0,
-          filter: 'blur(10px)',
           duration: 0.76,
           ease: 'power3.inOut',
         },
@@ -367,14 +378,12 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
           y: -dy,
           scale: 1 / scale,
           opacity: 0,
-          filter: 'blur(10px)',
         },
         {
           x: 0,
           y: 0,
           scale: 1,
           opacity: 0.34,
-          filter: 'blur(4px)',
           duration: 0.76,
           ease: 'power3.inOut',
         },
@@ -518,6 +527,7 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
             className="relative z-10 my-auto flex w-full flex-1 items-center justify-center"
           >
             <AsciiEyeCanvas
+              ref={eyeCanvasRef}
               paused={stage !== 'cutscene'}
               reducedMotion={reducedMotion}
             />

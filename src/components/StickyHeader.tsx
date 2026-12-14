@@ -10,46 +10,54 @@ import {
 import { gsap, ScrollTrigger } from '../lib/gsap'
 import { getLenis } from '../lib/lenis'
 import {
+  ANCHOR_SECTION_IDS,
   computeMagneticOffset,
   resolveStickyHeaderHref,
   resolveStickyHeaderLabel,
   SCENE_HOLD_DURATION,
   SCENE_IDS,
+  type AnchorSectionId,
   type SceneId,
   type StickyHeaderLabel,
 } from '../utils/scrollHeader'
+import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
 
 interface MagneticHeaderLinkProps {
   href: string
   onClick: (e: MouseEvent<HTMLAnchorElement>) => void
   reducedMotion: boolean
+  cursorEnabled: boolean
   className: string
   children: ReactNode
   testId?: string
   ariaLive?: 'polite' | 'off' | 'assertive'
   ariaLabel?: string
+  ariaCurrent?: 'location' | undefined
 }
 
 function MagneticHeaderLink({
   href,
   onClick,
   reducedMotion,
+  cursorEnabled,
   className,
   children,
   testId,
   ariaLive,
   ariaLabel,
+  ariaCurrent,
 }: MagneticHeaderLinkProps) {
   const wrapperRef = useRef<HTMLSpanElement>(null)
   const linkRef = useRef<HTMLAnchorElement>(null)
   const xToRef = useRef<gsap.QuickToFunc | null>(null)
   const yToRef = useRef<gsap.QuickToFunc | null>(null)
+  const magneticActive = !reducedMotion && cursorEnabled
 
   useEffect(() => {
     const link = linkRef.current
     if (!link) return
 
-    if (reducedMotion) {
+    if (!magneticActive) {
       xToRef.current = null
       yToRef.current = null
       gsap.set(link, { clearProps: 'x,y' })
@@ -71,11 +79,11 @@ function MagneticHeaderLink({
       gsap.killTweensOf(link)
       gsap.set(link, { clearProps: 'x,y' })
     }
-  }, [reducedMotion])
+  }, [magneticActive])
 
   const resetPosition = useCallback(() => {
     const link = linkRef.current
-    if (!link || reducedMotion) return
+    if (!link || !magneticActive) return
     gsap.to(link, {
       x: 0,
       y: 0,
@@ -83,11 +91,11 @@ function MagneticHeaderLink({
       ease: 'elastic.out(1, 0.65)',
       overwrite: 'auto',
     })
-  }, [reducedMotion])
+  }, [magneticActive])
 
   const handlePointerMove = useCallback(
     (e: PointerEvent<HTMLSpanElement>) => {
-      if (reducedMotion || e.pointerType === 'touch') return
+      if (!magneticActive || e.pointerType === 'touch') return
       const wrapper = wrapperRef.current
       if (!wrapper) return
       const { x, y } = computeMagneticOffset(
@@ -98,17 +106,17 @@ function MagneticHeaderLink({
       xToRef.current?.(x)
       yToRef.current?.(y)
     },
-    [reducedMotion],
+    [magneticActive],
   )
 
   return (
     <span
       ref={wrapperRef}
-      onPointerEnter={handlePointerMove}
-      onPointerMove={handlePointerMove}
-      onPointerLeave={resetPosition}
-      onPointerCancel={resetPosition}
-      className="relative -mx-2 -my-1.5 inline-flex shrink-0 items-center px-2 py-1.5"
+      onPointerEnter={magneticActive ? handlePointerMove : undefined}
+      onPointerMove={magneticActive ? handlePointerMove : undefined}
+      onPointerLeave={magneticActive ? resetPosition : undefined}
+      onPointerCancel={magneticActive ? resetPosition : undefined}
+      className="relative -mx-1.5 -my-1.5 inline-flex shrink-0 items-center px-1.5 py-1.5 sm:-mx-2 sm:px-2"
     >
       <a
         ref={linkRef}
@@ -116,8 +124,11 @@ function MagneticHeaderLink({
         data-testid={testId}
         aria-live={ariaLive}
         aria-label={ariaLabel}
+        aria-current={ariaCurrent}
         onClick={onClick}
-        className={`inline-block shrink-0 whitespace-nowrap will-change-transform ${className}`}
+        className={`inline-block shrink-0 whitespace-nowrap ${
+          magneticActive ? 'will-change-transform' : ''
+        } ${className}`}
       >
         {children}
       </a>
@@ -125,9 +136,14 @@ function MagneticHeaderLink({
   )
 }
 
-export function StickyHeader() {
+export function StickyHeader({
+  onNavigateAnchor,
+}: {
+  onNavigateAnchor?: (sectionId: AnchorSectionId) => void
+} = {}) {
   const [label, setLabel] = useState<StickyHeaderLabel>('slowframes')
   const [scrolledPastHero, setScrolledPastHero] = useState<boolean>(false)
+  const cursorEnabled = useCursorInteractionsEnabled()
   const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -145,6 +161,11 @@ export function StickyHeader() {
   useEffect(() => {
     let rafId = 0
 
+    const readSectionTop = (id: string): number | null => {
+      const el = document.getElementById(id)
+      return el ? el.getBoundingClientRect().top + window.scrollY : null
+    }
+
     const updateFromScrollPosition = () => {
       const lenis = getLenis()
       const scrollY = lenis ? lenis.scroll : window.scrollY
@@ -158,10 +179,10 @@ export function StickyHeader() {
         prev === pastHeroWordmark ? prev : pastHeroWordmark,
       )
 
-      const photosEl = document.getElementById('photos')
-      const photosTop = photosEl
-        ? photosEl.getBoundingClientRect().top + window.scrollY
-        : null
+      const songsTop = readSectionTop('songs')
+      const photosTop = readSectionTop('photos')
+      const quotesTop = readSectionTop('quotes')
+      const notesTop = readSectionTop('notes')
 
       const st = ScrollTrigger.getById('scroll-scenes')
       let scenesStart: number | null = st ? st.start : null
@@ -196,7 +217,10 @@ export function StickyHeader() {
         viewportHeight,
         scenesStart,
         scenesEnd,
+        songsTop,
         photosTop,
+        quotesTop,
+        notesTop,
         reducedMotion,
         stackedSceneTops,
       })
@@ -225,25 +249,52 @@ export function StickyHeader() {
     }
   }, [reducedMotion])
 
-  const scrollToPosition = useCallback((target: number | HTMLElement) => {
-    const lenis = getLenis()
-    if (lenis) {
-      lenis.scrollTo(target)
-      return
-    }
-    if (typeof target === 'number') {
-      window.scrollTo({ top: target, behavior: 'smooth' })
-    } else {
-      target.scrollIntoView({ behavior: 'smooth' })
-    }
-  }, [])
+  const scrollToPosition = useCallback(
+    (target: number | HTMLElement) => {
+      const lenis = getLenis()
+      if (lenis) {
+        lenis.scrollTo(target, { immediate: reducedMotion })
+        return
+      }
+      if (typeof target === 'number') {
+        window.scrollTo({
+          top: target,
+          behavior: reducedMotion ? 'auto' : 'smooth',
+        })
+      } else {
+        target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' })
+      }
+    },
+    [reducedMotion],
+  )
 
   const handleScrollTop = useCallback(
     (e: MouseEvent<HTMLAnchorElement>) => {
       e.preventDefault()
+      if (typeof window !== 'undefined' && window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname)
+      }
       scrollToPosition(0)
     },
     [scrollToPosition],
+  )
+
+  const handleAnchorClick = useCallback(
+    (e: MouseEvent<HTMLAnchorElement>, sectionId: AnchorSectionId) => {
+      e.preventDefault()
+      if (onNavigateAnchor) {
+        onNavigateAnchor(sectionId)
+        return
+      }
+      if (typeof window !== 'undefined') {
+        window.history.replaceState(null, '', `#${sectionId}`)
+      }
+      const el = document.getElementById(sectionId)
+      if (el) {
+        scrollToPosition(el)
+      }
+    },
+    [onNavigateAnchor, scrollToPosition],
   )
 
   const handleLabelClick = useCallback(
@@ -253,9 +304,13 @@ export function StickyHeader() {
         scrollToPosition(0)
         return
       }
-      if (label === 'photos') {
-        const photosEl = document.getElementById('photos')
-        if (photosEl) scrollToPosition(photosEl)
+      if (
+        label === 'songs' ||
+        label === 'photos' ||
+        label === 'quotes' ||
+        label === 'notes'
+      ) {
+        handleAnchorClick(e, label)
         return
       }
 
@@ -275,7 +330,7 @@ export function StickyHeader() {
         scrollToPosition(scenesEl)
       }
     },
-    [label, scrollToPosition],
+    [handleAnchorClick, label, scrollToPosition],
   )
 
   const isSceneLabel = SCENE_IDS.includes(label as SceneId)
@@ -284,43 +339,84 @@ export function StickyHeader() {
   return (
     <header
       data-testid="sticky-header"
+      data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
       className={`fixed inset-x-0 top-0 z-30 h-12 transition-colors duration-200 md:h-14 ${
         scrolledPastHero
           ? 'border-b border-ink/10 bg-base/80 backdrop-blur-md'
           : 'border-b border-transparent bg-transparent'
       }`}
     >
-      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-8 px-6 md:px-12">
+      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-4 px-5 md:px-12">
         <div
           aria-hidden={!scrolledPastHero}
           className={`transition-opacity duration-200 ${
-            scrolledPastHero ? 'opacity-100' : 'pointer-events-none opacity-0'
+            scrolledPastHero
+              ? 'opacity-100'
+              : 'pointer-events-none opacity-0'
           }`}
         >
           <MagneticHeaderLink
             href="#"
             onClick={handleScrollTop}
             reducedMotion={reducedMotion}
+            cursorEnabled={cursorEnabled}
             ariaLabel="Back to top"
-            className="font-display text-sm tracking-tight text-ink transition-colors duration-150 hover:text-accent"
+            className="font-display text-xs tracking-tight text-ink transition-colors duration-150 hover:text-accent sm:text-sm"
           >
             vix2powered
           </MagneticHeaderLink>
         </div>
 
-        <MagneticHeaderLink
-          href={labelHref}
-          onClick={handleLabelClick}
-          reducedMotion={reducedMotion}
-          testId="sticky-header-label"
-          ariaLive="polite"
-          ariaLabel={`Current section: ${label}`}
-          className={`font-display text-sm tracking-tight transition-colors duration-150 ${
-            isSceneLabel ? 'text-ink hover:text-accent' : 'text-muted hover:text-ink'
-          }`}
-        >
-          {label}
-        </MagneticHeaderLink>
+        <div className="flex items-center gap-3 sm:gap-5">
+          <nav
+            aria-label="Section navigation"
+            className="flex items-center gap-3 sm:gap-5"
+          >
+            {ANCHOR_SECTION_IDS.map((sectionId) => {
+              const isCurrent = label === sectionId
+              return (
+                <MagneticHeaderLink
+                  key={sectionId}
+                  href={`#${sectionId}`}
+                  onClick={(e) => handleAnchorClick(e, sectionId)}
+                  reducedMotion={reducedMotion}
+                  cursorEnabled={cursorEnabled}
+                  testId={`sticky-header-${sectionId}`}
+                  ariaCurrent={isCurrent ? 'location' : undefined}
+                  ariaLabel={`Jump to ${sectionId} section`}
+                  className={`border-b py-1 font-display text-xs tracking-tight transition-colors duration-150 sm:text-sm ${
+                    isCurrent
+                      ? 'border-accent text-ink'
+                      : 'border-transparent text-muted hover:text-ink'
+                  }`}
+                >
+                  {sectionId}
+                </MagneticHeaderLink>
+              )
+            })}
+          </nav>
+
+          {!ANCHOR_SECTION_IDS.includes(label as AnchorSectionId) && (
+            <span className="hidden items-center gap-5 md:inline-flex">
+              <span aria-hidden="true" className="h-3 w-px bg-ink/15" />
+
+              <MagneticHeaderLink
+                href={labelHref}
+                onClick={handleLabelClick}
+                reducedMotion={reducedMotion}
+                cursorEnabled={cursorEnabled}
+                testId="sticky-header-label"
+                ariaLive="polite"
+                ariaLabel={`Current section: ${label}`}
+                className={`font-display text-sm tracking-tight transition-colors duration-150 ${
+                  isSceneLabel ? 'text-accent hover:text-ink' : 'text-muted hover:text-ink'
+                }`}
+              >
+                {label}
+              </MagneticHeaderLink>
+            </span>
+          )}
+        </div>
       </div>
     </header>
   )

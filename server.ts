@@ -6,11 +6,19 @@ import {
   isValidSpotifyTrackId,
   type SpotifyPreviewResolution,
 } from './src/utils/spotifyPreview.ts'
+import {
+  buildDiscordWebhookPayload,
+  isValidDiscordWebhookUrl,
+  type SubmissionApiResponse,
+  validateSubmissionDraft,
+} from './src/utils/submissions.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT) || 3000
 const CACHE_TTL_MS = 30 * 60 * 1000
 const MAX_CACHE_ENTRIES = 200
+const SUBMISSION_WINDOW_MS = 10 * 60 * 1000
+const SUBMISSION_MAX_PER_WINDOW = 8
 
 interface CachedPreviewEntry {
   result: SpotifyPreviewResolution
@@ -18,6 +26,24 @@ interface CachedPreviewEntry {
 }
 
 const previewCache = new Map<string, CachedPreviewEntry>()
+const submissionRateBuckets = new Map<string, number[]>()
+
+function isSubmissionRateLimited(clientKey: string, nowMs: number): boolean {
+  const recent = (submissionRateBuckets.get(clientKey) ?? []).filter(
+    (ts) => nowMs - ts < SUBMISSION_WINDOW_MS,
+  )
+  if (recent.length >= SUBMISSION_MAX_PER_WINDOW) {
+    submissionRateBuckets.set(clientKey, recent)
+    return true
+  }
+  recent.push(nowMs)
+  submissionRateBuckets.set(clientKey, recent)
+  if (submissionRateBuckets.size > 500) {
+    const oldestKey = submissionRateBuckets.keys().next().value
+    if (oldestKey) submissionRateBuckets.delete(oldestKey)
+  }
+  return false
+}
 
 function getCachedPreview(key: string): SpotifyPreviewResolution | null {
   const hit = previewCache.get(key)
@@ -64,6 +90,8 @@ async function resolveSpotifyEmbedPreview(trackId: string): Promise<string | nul
 
 async function startServer() {
   const app = express()
+  app.set('trust proxy', 1)
+  app.use(express.json({ limit: '16kb' }))
 
   app.get('/api/spotify-preview', async (req, res) => {
     const trackId =
@@ -87,6 +115,103 @@ async function startServer() {
     }
     setCachedPreview(trackId, result)
     res.json(result)
+  })
+
+  app.post('/api/submissions', async (req, res) => {
+    const clientKey = req.ip || 'unknown'
+    const nowMs = Date.now()
+    if (isSubmissionRateLimited(clientKey, nowMs)) {
+      res.status(429).json({
+        ok: false,
+        delivered: false,
+        webhookConfigured: isValidDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL),
+        autoPinned: false,
+        submission: null,
+        error: 'Too many submissions. Try again in a few minutes.',
+      } satisfies SubmissionApiResponse)
+      return
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {}
+    const validation = validateSubmissionDraft({
+      kind: body.kind,
+      message: body.message,
+      songTitle: body.songTitle,
+      artist: body.artist,
+      link: body.link,
+    })
+
+    if (!validation.valid || !validation.data) {
+      res.status(400).json({
+        ok: false,
+        delivered: false,
+        webhookConfigured: isValidDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL),
+        autoPinned: false,
+        submission: null,
+        error: validation.error ?? 'Invalid submission.',
+      } satisfies SubmissionApiResponse)
+      return
+    }
+
+    const autoPinned = false
+    const normalized = validation.data
+    const webhookUrl = process.env.DISCORD_WEBHOOK_URL?.trim() || ''
+    const webhookConfigured = isValidDiscordWebhookUrl(webhookUrl)
+
+    let delivered = false
+    if (webhookConfigured) {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 6000)
+      try {
+        const discordRes = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildDiscordWebhookPayload(normalized)),
+          signal: controller.signal,
+        })
+        if (!discordRes.ok) {
+          res.status(502).json({
+            ok: false,
+            delivered: false,
+            webhookConfigured: true,
+            autoPinned: false,
+            submission: null,
+            error: 'Discord webhook rejected the submission.',
+          } satisfies SubmissionApiResponse)
+          return
+        }
+        delivered = true
+      } catch {
+        res.status(502).json({
+          ok: false,
+          delivered: false,
+          webhookConfigured: true,
+          autoPinned: false,
+          submission: null,
+          error: 'Unable to reach Discord webhook right now.',
+        } satisfies SubmissionApiResponse)
+        return
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
+
+    res.status(200).json({
+      ok: true,
+      delivered,
+      webhookConfigured,
+      autoPinned,
+      submission: {
+        id: `local-${nowMs}`,
+        kind: normalized.kind,
+        message: normalized.message,
+        songTitle: normalized.songTitle,
+        artist: normalized.artist,
+        link: normalized.link,
+        featured: false,
+        createdAtMs: nowMs,
+      },
+    } satisfies SubmissionApiResponse)
   })
 
   app.get('/.well-known/discord', (_req, res) => {
