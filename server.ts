@@ -90,7 +90,13 @@ async function resolveSpotifyEmbedPreview(trackId: string): Promise<string | nul
 
 async function startServer() {
   const app = express()
+  app.disable('x-powered-by')
   app.set('trust proxy', 1)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+    next()
+  })
   app.use(express.json({ limit: '16kb' }))
 
   app.get('/api/spotify-preview', async (req, res) => {
@@ -133,6 +139,18 @@ async function startServer() {
     }
 
     const body = req.body && typeof req.body === 'object' ? req.body : {}
+    const honeypot = typeof body.website === 'string' ? body.website.trim() : ''
+    if (honeypot.length > 0) {
+      res.status(200).json({
+        ok: true,
+        delivered: false,
+        webhookConfigured: isValidDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL),
+        autoPinned: false,
+        submission: null,
+      } satisfies SubmissionApiResponse)
+      return
+    }
+
     const validation = validateSubmissionDraft({
       kind: body.kind,
       message: body.message,

@@ -80,7 +80,7 @@ export function buildDiscordAvatarUrl(
 
 export function buildDiscordDecorationUrl(asset: string | null): string | null {
   if (!asset) return null
-  return `https://cdn.discordapp.com/avatar-decoration-presets/${encodeURIComponent(asset)}.png?size=128`
+  return `https://cdn.discordapp.com/avatar-decoration-presets/${encodeURIComponent(asset)}.png?size=96&passthrough=false`
 }
 
 export function normalizeDiscordStatus(value: unknown): DiscordPresenceStatus {

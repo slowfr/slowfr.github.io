@@ -47,10 +47,20 @@ export function SquircleFrame({
     const el = hostRef.current
     if (!el) return
 
-    const measure = () => {
-      const rect = el.getBoundingClientRect()
-      const w = Math.round(rect.width * 100) / 100
-      const h = Math.round(rect.height * 100) / 100
+    const measure = (entries?: ResizeObserverEntry[]) => {
+      const borderBox = entries?.[0]?.borderBoxSize?.[0]
+      let rawW: number
+      let rawH: number
+      if (borderBox) {
+        rawW = borderBox.inlineSize
+        rawH = borderBox.blockSize
+      } else {
+        const rect = el.getBoundingClientRect()
+        rawW = rect.width
+        rawH = rect.height
+      }
+      const w = Math.round(rawW * 100) / 100
+      const h = Math.round(rawH * 100) / 100
       setSize((prev) =>
         Math.abs(prev.width - w) < 0.2 && Math.abs(prev.height - h) < 0.2
           ? prev
@@ -61,7 +71,7 @@ export function SquircleFrame({
     measure()
     if (typeof ResizeObserver === 'undefined') return
 
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver((entries) => measure(entries))
     observer.observe(el)
     return () => observer.disconnect()
   }, [])

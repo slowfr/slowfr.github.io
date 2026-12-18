@@ -2,6 +2,7 @@ import { useGSAP } from '@gsap/react'
 import { useEffect, useRef, useState } from 'react'
 import { socialLinks } from '../data/social'
 import { gsap, SplitText } from '../lib/gsap'
+import { useMagneticPull, useScrollVelocityRef } from '../lib/motion'
 import {
   computeDotSpacing,
   computeLiftRadius,
@@ -70,6 +71,8 @@ export function DotSurfaceHero({
   const ruleRef = useRef<HTMLDivElement>(null)
   const copyRef = useRef<HTMLDivElement>(null)
   const ctaRef = useRef<HTMLDivElement>(null)
+  const photosBtnRef = useRef<HTMLAnchorElement>(null)
+  const spotifyBtnRef = useRef<HTMLAnchorElement>(null)
   const dockWrapRef = useRef<HTMLDivElement>(null)
   const weatherWrapRef = useRef<HTMLDivElement>(null)
 
@@ -83,6 +86,7 @@ export function DotSurfaceHero({
   const syncClustersRef = useRef<(() => void) | null>(null)
   const copyRevealedRef = useRef<boolean>(false)
   const triggerCopyRevealRef = useRef<(() => void) | null>(null)
+  const velocityRef = useScrollVelocityRef()
 
   useEffect(() => {
     introPhaseRef.current = introPhase
@@ -99,6 +103,10 @@ export function DotSurfaceHero({
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false,
   )
+  const magneticActive = cursorEnabled && !reducedMotion
+  useMagneticPull(photosBtnRef, magneticActive, 8, 5)
+  useMagneticPull(spotifyBtnRef, magneticActive, 8, 5)
+  useMagneticPull(dockWrapRef, magneticActive, 5, 3)
 
   const moversRef = useRef<[CharacterMover[], CharacterMover[]]>([[], []])
 
@@ -151,6 +159,8 @@ export function DotSurfaceHero({
     const ripples: HeroRipple[] = []
     let rafId = 0
     let lastTime = performance.now()
+    let isInView = true
+    let isTabVisible = !document.hidden
 
     const ambientBuckets: [number[], number[], number[], number[]] = [[], [], [], []]
     const activeXs: number[] = []
@@ -245,8 +255,9 @@ export function DotSurfaceHero({
       ctx.clearRect(0, 0, width, height)
 
       if (dt > 0) {
+        const scrollTilt = Math.max(-0.08, Math.min(0.08, velocityRef.current * 0.0028))
         const rotEase = 1 - Math.exp(-dt * HERO_CANVAS_CONFIG.ROT_EASE_RATE)
-        rotX += (targetRotX - rotX) * rotEase
+        rotX += (targetRotX + scrollTilt - rotX) * rotEase
         rotY += (targetRotY - rotY) * rotEase
 
         const pointerEase = 1 - Math.exp(-dt * 28)
@@ -420,6 +431,10 @@ export function DotSurfaceHero({
     }
 
     const loop = (nowTime: number) => {
+      if (!isInView || !isTabVisible) {
+        rafId = 0
+        return
+      }
       const rawDt = (nowTime - lastTime) / 1000
       lastTime = nowTime
       const dt = Math.min(HERO_CANVAS_CONFIG.DELTA_CLAMP, Math.max(0, rawDt))
@@ -440,13 +455,13 @@ export function DotSurfaceHero({
     }
 
     const ensureRunning = () => {
-      if (rafId !== 0) return
+      if (!isInView || !isTabVisible || rafId !== 0) return
       lastTime = performance.now()
       rafId = window.requestAnimationFrame(loop)
     }
 
     const updatePointerFromClient = (clientX: number, clientY: number, snapOnEnter: boolean) => {
-      if (rectWidth <= 0 || rectHeight <= 0) return
+      if (!isInView || rectWidth <= 0 || rectHeight <= 0) return
       const localX = clientX - rectLeft
       const localY = clientY - rectTop
       if (snapOnEnter && !pointerActive && pointerBlend < 0.02) {
@@ -477,6 +492,7 @@ export function DotSurfaceHero({
     }
 
     const onPointerDown = (event: PointerEvent) => {
+      if (!isInView) return
       syncCanvasRect()
       if (rectWidth <= 0 || rectHeight <= 0) return
       const localX = event.clientX - rectLeft
@@ -490,11 +506,45 @@ export function DotSurfaceHero({
     }
 
     const onScroll = () => {
+      if (!isInView) return
       syncCanvasRect()
       if (pointerActive && hasClientPointer) {
         updatePointerFromClient(lastClientX, lastClientY, false)
       }
     }
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        const nextInView = entries[0]?.isIntersecting ?? false
+        if (nextInView === isInView) return
+        isInView = nextInView
+        if (!isInView) {
+          if (rafId !== 0) {
+            window.cancelAnimationFrame(rafId)
+            rafId = 0
+          }
+        } else {
+          syncCanvasRect()
+          if (!isSettled()) ensureRunning()
+        }
+      },
+      { threshold: 0.01 },
+    )
+    io.observe(root)
+
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden
+      if (!isTabVisible) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      } else if (isInView && !isSettled()) {
+        ensureRunning()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     if (cursorEnabled) {
       root.addEventListener('pointermove', onPointerMove)
@@ -512,6 +562,8 @@ export function DotSurfaceHero({
         window.cancelAnimationFrame(rafId)
       }
       observer.disconnect()
+      io.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       if (cursorEnabled) {
         root.removeEventListener('pointermove', onPointerMove)
         root.removeEventListener('pointerleave', onPointerLeave)
@@ -791,7 +843,7 @@ export function DotSurfaceHero({
     }
 
     const scheduleSyncMetrics = () => {
-      if (syncRafId !== 0) return
+      if (introPhaseRef.current === 'loading' || syncRafId !== 0) return
       syncRafId = window.requestAnimationFrame(() => {
         syncRafId = 0
         syncMetrics(false)
@@ -1059,7 +1111,9 @@ export function DotSurfaceHero({
       }
     }
 
-    syncMetrics(true)
+    if (introPhaseRef.current !== 'loading') {
+      syncMetrics(true)
+    }
     setCanvasState(false, false, 0, 0, 0)
 
     let resizeObserver: ResizeObserver | null = null
@@ -1077,7 +1131,9 @@ export function DotSurfaceHero({
     void document.fonts.ready.then(() => {
       fontsLoadedFlag = true
       glyphSpriteCache.clear()
-      syncMetrics(true)
+      if (introPhaseRef.current !== 'loading') {
+        syncMetrics(true)
+      }
     })
 
     let intersectionObserver: IntersectionObserver | null = null
@@ -1187,8 +1243,8 @@ export function DotSurfaceHero({
       if (canvas) {
         tl.fromTo(
           canvas,
-          { autoAlpha: 0, scale: 1.025 },
-          { autoAlpha: 1, scale: 1, duration: 0.85 },
+          { autoAlpha: 0, scaleX: 1.025, scaleY: 1.025 },
+          { autoAlpha: 1, scaleX: 1, scaleY: 1, duration: 0.85, clearProps: 'scaleX,scaleY' },
           0,
         )
       }
@@ -1212,7 +1268,7 @@ export function DotSurfaceHero({
             autoAlpha: 1,
             scaleX: 1,
             duration: 0.65,
-            clearProps: 'transform',
+            clearProps: 'scaleX',
           },
           0.18,
         )
@@ -1237,7 +1293,7 @@ export function DotSurfaceHero({
               duration: isCompactMorph ? 0.36 : 0.44,
               ease: 'power1.inOut',
               overwrite: true,
-              clearProps: 'transform',
+              clearProps: 'y',
             })
           }
           triggerCopyRevealRef.current = revealCopy
@@ -1259,7 +1315,7 @@ export function DotSurfaceHero({
             autoAlpha: 1,
             y: 0,
             duration: 0.5,
-            clearProps: 'transform',
+            clearProps: 'y',
           },
           0.3,
         )
@@ -1272,7 +1328,7 @@ export function DotSurfaceHero({
             autoAlpha: 1,
             y: 0,
             duration: 0.52,
-            clearProps: 'transform',
+            clearProps: 'y',
           },
           0.35,
         )
@@ -1285,7 +1341,7 @@ export function DotSurfaceHero({
             autoAlpha: 1,
             y: 0,
             duration: 0.68,
-            clearProps: 'transform',
+            clearProps: 'y',
           },
           0.28,
         )
@@ -1298,16 +1354,19 @@ export function DotSurfaceHero({
     { scope: rootRef, dependencies: [reducedMotion, shouldRevealHero] },
   )
 
-  // Scroll-triggered background opacity and hue shift into ScrollScenes
+  // Scroll-triggered compositor parallax, opacity fade, and wordmark drift into ScrollScenes
   useGSAP(
     () => {
       const root = rootRef.current
       const bgWrap = bgWrapRef.current
+      const titleWrap = titleWrapRef.current
+      const weatherWrap = weatherWrapRef.current
       if (!root || !bgWrap) return
 
       if (reducedMotion) {
-        gsap.set(bgWrap, { clearProps: 'opacity,filter' })
-        gsap.set(root, { clearProps: 'backgroundColor' })
+        gsap.set(bgWrap, { clearProps: 'opacity,y' })
+        if (titleWrap) gsap.set(titleWrap, { clearProps: 'y,scaleX,opacity' })
+        if (weatherWrap) gsap.set(weatherWrap, { clearProps: 'y' })
         return
       }
 
@@ -1317,27 +1376,33 @@ export function DotSurfaceHero({
           start: 'top top',
           end: 'bottom top',
           scrub: true,
-          invalidateOnRefresh: true,
         },
       })
 
       tl.fromTo(
         bgWrap,
-        { opacity: 1, filter: 'hue-rotate(0deg)' },
-        { opacity: 0.22, filter: 'hue-rotate(-14deg)', ease: 'none' },
-        0,
-      ).fromTo(
-        root,
-        { backgroundColor: '#09090b' },
-        { backgroundColor: '#140b0e', ease: 'none' },
+        { opacity: 1, y: 0 },
+        { opacity: 0.16, y: 24, ease: 'none' },
         0,
       )
+      if (titleWrap) {
+        tl.fromTo(
+          titleWrap,
+          { y: 0, scaleX: 1, opacity: 1 },
+          { y: -44, scaleX: 1.035, opacity: 0.72, ease: 'none' },
+          0,
+        )
+      }
+      if (weatherWrap) {
+        tl.fromTo(weatherWrap, { y: 0 }, { y: -22, ease: 'none' }, 0)
+      }
 
       return () => {
         tl.scrollTrigger?.kill()
         tl.kill()
-        gsap.set(bgWrap, { clearProps: 'opacity,filter' })
-        gsap.set(root, { clearProps: 'backgroundColor' })
+        gsap.set(bgWrap, { clearProps: 'opacity,y' })
+        if (titleWrap) gsap.set(titleWrap, { clearProps: 'y,scaleX,opacity' })
+        if (weatherWrap) gsap.set(weatherWrap, { clearProps: 'y' })
       }
     },
     { scope: rootRef, dependencies: [reducedMotion], revertOnUpdate: true },
@@ -1558,8 +1623,8 @@ export function DotSurfaceHero({
         }`}
       />
 
-      <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pt-20 pb-10 md:px-12 md:pt-24 md:pb-14">
-        <div ref={titleWrapRef} className="min-w-0">
+      <div className="relative z-10 mx-auto w-full max-w-6xl px-6 pt-20 pb-10 md:px-12 md:pt-24 md:pb-12">
+        <div ref={titleWrapRef} className="min-w-0 origin-left will-change-transform">
           <h1 className="m-0">
             <button
               type="button"
@@ -1569,13 +1634,13 @@ export function DotSurfaceHero({
                   ? 'vix2powered, switch to slowframes'
                   : 'slowframes, switch to vix2powered'
               }
-              className="grid cursor-pointer select-none text-left font-display text-[clamp(2.35rem,11.8vw,4.75rem)] leading-[0.86] tracking-tight text-ink lg:text-[clamp(4.75rem,9.4vw,9.25rem)]"
+              className="grid cursor-pointer select-none text-left font-display text-[clamp(2.45rem,11.8vw,4.85rem)] leading-[0.84] tracking-[0.01em] text-ink lg:text-[clamp(5.25rem,10.6vw,10.5rem)]"
             >
               <span
                 ref={nameZeroRef}
                 data-hero-wordmark
                 aria-hidden={activeName !== 0}
-                className={`col-start-1 row-start-1 whitespace-nowrap drop-shadow-[0_0_32px_rgba(215,25,33,0.16)] ${
+                className={`col-start-1 row-start-1 whitespace-nowrap drop-shadow-[0_0_40px_rgba(215,25,33,0.18)] ${
                   introPhase !== 'done' ? 'opacity-0' : ''
                 }`}
               >
@@ -1584,7 +1649,7 @@ export function DotSurfaceHero({
               <span
                 ref={nameOneRef}
                 aria-hidden={activeName !== 1}
-                className="col-start-1 row-start-1 whitespace-nowrap opacity-0 drop-shadow-[0_0_32px_rgba(215,25,33,0.16)]"
+                className="col-start-1 row-start-1 whitespace-nowrap opacity-0 drop-shadow-[0_0_40px_rgba(215,25,33,0.18)]"
               >
                 slowframes
               </span>
@@ -1595,7 +1660,7 @@ export function DotSurfaceHero({
         <div
           ref={ruleRef}
           aria-hidden="true"
-          className="relative mt-5 mb-6 h-px w-full origin-left bg-gradient-to-r from-ink/25 via-ink/10 to-transparent lg:mt-6 lg:mb-9"
+          className="relative mt-5 mb-6 h-px w-full origin-left bg-gradient-to-r from-ink/25 via-ink/10 to-transparent lg:mt-6 lg:mb-8"
         >
           <span className="absolute left-0 top-0 h-px w-8 bg-accent" />
         </div>
@@ -1625,18 +1690,20 @@ export function DotSurfaceHero({
 
             <div ref={ctaRef} className="mt-7 flex flex-wrap items-center gap-3">
               <a
+                ref={photosBtnRef}
                 href="#photos"
-                className="inline-flex min-h-11 items-center justify-center rounded-[3px] bg-ink px-6 font-sans text-sm font-medium text-base transition-colors duration-150 hover:bg-accent hover:text-ink"
+                className="inline-flex min-h-11 items-center justify-center rounded-[3px] bg-ink px-6 font-sans text-sm font-medium text-base transition-colors duration-150 hover:bg-accent hover:text-ink will-change-transform"
               >
                 Photos
               </a>
 
               {spotifyHref ? (
                 <a
+                  ref={spotifyBtnRef}
                   href={spotifyHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-11 items-center justify-center rounded-[3px] border border-ink/18 bg-obsidian/45 px-5 font-sans text-sm font-medium text-ink transition-colors duration-150 hover:border-accent/70 hover:bg-accent/10"
+                  className="inline-flex min-h-11 items-center justify-center rounded-[3px] border border-ink/18 bg-obsidian/45 px-5 font-sans text-sm font-medium text-ink transition-colors duration-150 hover:border-accent/70 hover:bg-accent/10 will-change-transform"
                 >
                   Spotify playlist
                 </a>
@@ -1651,14 +1718,14 @@ export function DotSurfaceHero({
               )}
             </div>
 
-            <div ref={dockWrapRef} className="mt-11 lg:mt-12">
+            <div ref={dockWrapRef} className="mt-10 will-change-transform lg:mt-11">
               <SocialGlassDock align="start" />
             </div>
           </div>
 
           <div className="hidden lg:col-span-1 lg:block" aria-hidden="true" />
 
-          <div ref={weatherWrapRef} className="flex min-w-0 flex-col gap-6 lg:col-span-6">
+          <div ref={weatherWrapRef} className="flex min-w-0 flex-col gap-5 opacity-95 will-change-transform lg:col-span-6">
             <ConstantaWeather introPhase={introPhase} embedded />
             <LanyardPresence introPhase={introPhase} embedded />
           </div>

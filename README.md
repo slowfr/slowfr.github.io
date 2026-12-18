@@ -1,20 +1,46 @@
 # vix2powered / slowframes
 
-A personal bio and photography portfolio site, fully AI-coded with Gemini 4 Hydrogen.
+Personal portfolio and photography site built with React, TypeScript, Vite, Tailwind CSS, GSAP, and Lenis.
 
-## What it features
+## Features
 
-- **Interactive dot-matrix hero**: A 3D-projected dot grid canvas that lifts under the cursor and ripples on click, paired with a toggleable name (`vix2powered` / `slowframes`) and a magnifying glass social dock.
-- **Live Constanta weather & clock**: A real-time `Europe/Bucharest` clock synced over the network (`time.now` with a Cloudflare trace fallback and `24h` / `12h` toggle), paired with Open-Meteo weather (`°C` / `°F` toggle), wind bars, lunar phase rendering, and a solar horizon arc.
-- **Discord & Spotify presence**: Live Discord status and listening/gaming activity via Lanyard REST and WebSocket updates. When listening on Spotify, it resolves a 30-second audio preview with play/pause/stop controls, a morphed vertical volume slider starting at 50%, and a 32-bar audio spectrum visualizer synced to playback.
-- **Scroll scenes**: Four sections (`tech`, `gaming`, `music`, `photography`) animated with scroll-linked canvas transitions and reduced-motion fallbacks.
-- **EXIF photography gallery**: Automatic extraction of focal length, aperture, shutter speed, ISO, camera model, and capture date for photos added to the gallery, without reading GPS location data.
-- **Footer & views counter**: Social links, click-to-copy Discord username and email, and a persistent visitor counter tracked across sessions.
+- **Interactive dot-matrix hero**: 3D-projected dot grid canvas with cursor repulsion and click ripples, toggleable `vix2powered` / `slowframes` display title, and magnifying social dock.
+- **Constanta weather & clock**: `Europe/Bucharest` clock synced over the network (`24h` / `12h` toggle) with Open-Meteo weather (`°C` / `°F` toggle), wind bars, lunar phase rendering, and solar horizon arc.
+- **Discord & Spotify presence**: Live Lanyard REST + WebSocket status, 30-second Spotify preview playback, volume control, and 32-bar Web Audio frequency visualizer.
+- **Kinetic scroll scenes**: Pinned GSAP ScrollTrigger + SplitText scenes (`coding`, `gaming`, `music`, `photography`) with an interactive WebGL dot-field backdrop and `prefers-reduced-motion` fallbacks.
+- **Favorite tracks shelf**: Top-6 Spotify shelf (`#songs`) with album-derived gradients, live preview resolution, duration preloading, and scrubbable audio players.
+- **Responsive photography gallery**: Build-time `sharp` pipeline generating AVIF, WebP, and JPEG `800w` and `2000w` variants from `photos-original/`, EXIF camera metadata via `exifr` (with GPS stripped), Carousel and Grid views, and GSAP Flip lightbox.
+- **Quotes & anonymous notes**: Variable-font pressure typography (`#quotes`) and an anonymous notes / song recommendation form (`#notes`) backed by rate-limited `/api/submissions` Discord webhook delivery.
 
-## How it was made
+## Setup
 
-- **AI-coded workflow**: Designed, iterated, and built end to end through AI-assisted coding rather than hand-written boilerplate.
-- **Frontend & motion**: React 19, TypeScript, Vite 8, Tailwind CSS 4, GSAP (`ScrollTrigger`, `SplitText`), and Lenis smooth scrolling, with dot-matrix typography (`Doto`) and sans-serif copy (`Bricolage Grotesque`).
-- **Audio & Web APIs**: Web Audio API (`AudioContext` + `AnalyserNode`) for real-time frequency visualization, resolving 30-second Spotify previews via Spotify embed metadata through `/api/spotify-preview` on Node hosts or an optional Cloudflare Worker (`VITE_SPOTIFY_PREVIEW_API_URL`) for static hosting.
-- **Telemetry & EXIF**: Open-Meteo API for weather data, `time.now` and Cloudflare trace for accurate timezone clock sync, Lanyard API for Discord/Spotify state, and `exifr` via a custom Vite virtual module for camera metadata.
-- **Persistence**: Cloud Firestore (`site_stats/views`) with strict security rules allowing only public reads on the aggregate counter and single-step `+1` increments, paired with per-session deduplication in `sessionStorage`.
+Requires Node.js 24+ and npm (uses `package-lock.json`).
+
+```bash
+npm ci
+```
+
+## Scripts
+
+- `npm run dev` — Start Express + Vite dev server on port 3000
+- `npm run typecheck` — Run TypeScript app typechecking
+- `npm run lint` — Run Oxlint checks
+- `npm test` — Run unit tests (`tests/portfolio.test.ts`)
+- `npm run build` — Build production bundle and optimized gallery variants into `dist/`
+- `npm start` — Serve production `dist/` and API routes via `server.ts`
+
+## Static Hosting & Cloudflare Worker (GitHub Pages)
+
+The repository deploys static `dist/` builds via `.github/workflows/deploy.yml`. Because GitHub Pages has no backend runtime, both dynamic Lanyard Spotify preview resolution and anonymous `#notes` delivery are handled by a single Cloudflare Worker:
+
+1. **Unified Worker (`cloudflare-worker/spotify-preview-worker.js`)**
+   - Handles both `GET /?trackId=...` (Spotify 30s preview URL lookup) and `POST /submissions` (anonymous note/song delivery to Discord; also accepts `POST /`).
+   - Deploy via Cloudflare Dashboard or Wrangler (`npx wrangler deploy cloudflare-worker/spotify-preview-worker.js --name vix2powered-spotify-preview --compatibility-date 2025-01-01`).
+   - Environment variables:
+     - `DISCORD_WEBHOOK_URL` (secret, never `VITE_` prefixed) — your Discord channel webhook URL.
+     - `ALLOWED_ORIGIN` (optional) — comma-separated extra origins allowed for `POST` submissions (in addition to `https://slowfr.github.io` and `localhost`/`127.0.0.1`).
+   - On `POST` submissions, enforces origin allowlisting, 4KB body size limit, honeypot filtering, control-char stripping, mention neutralisation, and best-effort per-isolate rate limiting.
+
+2. **GitHub Repository Variables** (`Settings → Secrets and variables → Actions → Variables`):
+   - `SPOTIFY_PREVIEW_API_URL` — public `https://...workers.dev` URL for the Worker (injected as `VITE_SPOTIFY_PREVIEW_API_URL`).
+   - `SUBMISSIONS_API_URL` — public `https://...workers.dev/submissions` URL for the same Worker (injected as `VITE_SUBMISSIONS_API_URL`). When unset in a static production build, `#notes` displays `"notes are unavailable right now"` instead of attempting a broken request.

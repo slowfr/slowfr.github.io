@@ -1,7 +1,6 @@
 import { useGSAP } from '@gsap/react'
 import { useEffect, useRef, useState } from 'react'
 import { CONTACT_EMAIL, socialLinks } from '../data/social'
-import { getOrRecordSiteViews } from '../lib/firebase'
 import { gsap, SplitText } from '../lib/gsap'
 import { formatViewsLabel } from '../utils/viewsCounter'
 import { useCursorInteractionsEnabled } from '../utils/useCursorInteractions'
@@ -35,18 +34,50 @@ export function FooterLinks() {
   }, [])
 
   useEffect(() => {
+    if (typeof window === 'undefined') return
+    const footer = footerRef.current
     let mounted = true
-    void getOrRecordSiteViews()
-      .then((count) => {
-        if (mounted && count !== null) {
-          setViewsCount(count)
-        }
-      })
-      .catch(() => {
-        // Structured diagnostic logged by handleFirestoreError; keep footer resilient
-      })
+    let loaded = false
+    let observer: IntersectionObserver | null = null
+    let fallbackTimerId: number | null = null
+
+    const loadViews = () => {
+      if (loaded) return
+      loaded = true
+      observer?.disconnect()
+      observer = null
+      void import('../lib/firebase')
+        .then(({ getOrRecordSiteViews }) => getOrRecordSiteViews())
+        .then((count) => {
+          if (mounted && count !== null) {
+            setViewsCount(count)
+          }
+        })
+        .catch(() => {
+          // Keep footer resilient if Firestore is unavailable offline
+        })
+    }
+
+    if (footer && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            loadViews()
+          }
+        },
+        { rootMargin: '500px 0px', threshold: 0 },
+      )
+      observer.observe(footer)
+    } else {
+      fallbackTimerId = window.setTimeout(loadViews, 1500)
+    }
+
     return () => {
       mounted = false
+      observer?.disconnect()
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId)
+      }
     }
   }, [])
 
@@ -304,7 +335,7 @@ export function FooterLinks() {
                     target="_blank"
                     rel="noopener noreferrer"
                     data-split
-                    className="inline-block font-display text-2xl text-ink underline decoration-transparent underline-offset-4"
+                    className="inline-block font-display text-2xl tracking-[0.015em] text-ink underline decoration-transparent underline-offset-4"
                   >
                     {item.label}
                   </a>
@@ -324,7 +355,7 @@ export function FooterLinks() {
                       void handleCopyDiscord(item.copyText!)
                     }}
                     data-split
-                    className="inline-block cursor-pointer font-display text-2xl text-ink underline decoration-transparent underline-offset-4"
+                    className="inline-block cursor-pointer font-display text-2xl tracking-[0.015em] text-ink underline decoration-transparent underline-offset-4"
                   >
                     {item.label}
                   </button>
@@ -350,7 +381,7 @@ export function FooterLinks() {
               >
                 <span
                   aria-disabled="true"
-                  className="inline-block cursor-not-allowed font-display text-2xl text-muted underline decoration-transparent underline-offset-4"
+                  className="inline-block cursor-not-allowed font-display text-2xl tracking-[0.015em] text-muted underline decoration-transparent underline-offset-4"
                 >
                   {item.label}
                 </span>
@@ -361,7 +392,7 @@ export function FooterLinks() {
             <a
               href={`mailto:${CONTACT_EMAIL}`}
               data-split
-              className="inline-block font-display text-2xl text-ink underline decoration-transparent underline-offset-4"
+              className="inline-block font-display text-2xl tracking-[0.015em] text-ink underline decoration-transparent underline-offset-4"
             >
               Email
             </a>
@@ -375,7 +406,7 @@ export function FooterLinks() {
             onClick={() => {
               void handleCopyEmail()
             }}
-            aria-label={`Copy contact email (${CONTACT_EMAIL})`}
+            aria-label={`${CONTACT_EMAIL} — copy contact email`}
             className="cursor-pointer font-sans text-xs tracking-wide text-muted transition-colors duration-150 hover:text-ink"
           >
             {CONTACT_EMAIL}

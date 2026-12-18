@@ -311,7 +311,25 @@ const UNIFORM_NAMES = [
 
 type UniformName = (typeof UNIFORM_NAMES)[number]
 
+export function detectSoftwareWebGLRendererString(rendererString: string): boolean {
+  return /SwiftShader|llvmpipe|Software|Microsoft Basic Render/i.test(rendererString)
+}
+
+export function isSoftwareWebGLRenderer(gl: WebGLRenderingContext): boolean {
+  try {
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info')
+    const unmasked = debugInfo
+      ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) ?? '')
+      : ''
+    const renderer = String(gl.getParameter(gl.RENDERER) ?? '')
+    return detectSoftwareWebGLRendererString(`${unmasked} ${renderer}`)
+  } catch {
+    return false
+  }
+}
+
 export interface SceneFieldRenderer {
+  isSoftware: boolean
   draw(timeSec: number, state: SceneFieldMorphState): void
   dispose(): void
 }
@@ -377,7 +395,10 @@ export function createSceneField(
     UNIFORM_NAMES.map((name) => [name, gl.getUniformLocation(program, name)]),
   ) as Record<UniformName, WebGLUniformLocation | null>
 
+  const isSoftware = isSoftwareWebGLRenderer(gl)
+
   return {
+    isSoftware,
     draw(timeSec, { i0, i1, mx }) {
       const from = PALETTE_VECS[i0] ?? PALETTE_VECS[0]
       const to = PALETTE_VECS[i1] ?? PALETTE_VECS[0]

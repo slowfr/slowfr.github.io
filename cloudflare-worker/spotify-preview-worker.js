@@ -1,6 +1,16 @@
 const TRACK_ID_RE = /^[A-Za-z0-9]{10,40}$/
 const DISCORD_WEBHOOK_PATH_RE = /^\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9._-]+$/
 
+const MAX_SUBMISSION_BODY_CHARS = 4096
+const DEFAULT_ALLOWED_ORIGINS = ['https://slowfr.github.io']
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
+const RATE_LIMIT_MAX_REQUESTS = 8
+const RATE_LIMIT_MAX_ENTRIES = 2000
+
+// Best-effort in-memory rate limit bucket map.
+// State is scoped per Worker isolate and is not a hard global guarantee.
+const rateLimitBuckets = new Map()
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -17,6 +27,111 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
       ...extraHeaders,
     },
   })
+}
+
+function getAllowedPostOrigin(request, env) {
+  const rawOrigin = request.headers.get('Origin')
+  if (!rawOrigin) return null
+
+  let parsed
+  try {
+    parsed = new URL(rawOrigin)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+
+  const normalized = parsed.origin
+  if (DEFAULT_ALLOWED_ORIGINS.includes(normalized)) {
+    return normalized
+  }
+
+  if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+    return normalized
+  }
+
+  const envOrigins = typeof env?.ALLOWED_ORIGIN === 'string' ? env.ALLOWED_ORIGIN : ''
+  if (envOrigins) {
+    for (const entry of envOrigins.split(',')) {
+      const trimmed = entry.trim()
+      if (!trimmed) continue
+      try {
+        if (new URL(trimmed).origin === normalized) {
+          return normalized
+        }
+      } catch {
+        // Ignore malformed ALLOWED_ORIGIN entries
+      }
+    }
+  }
+
+  return null
+}
+
+function buildSubmissionCorsHeaders(allowedOrigin) {
+  const headers = {
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+    Vary: 'Origin',
+  }
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin
+  }
+  return headers
+}
+
+function submissionJsonResponse(body, status = 200, allowedOrigin = null, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...buildSubmissionCorsHeaders(allowedOrigin),
+      ...extraHeaders,
+    },
+  })
+}
+
+function checkRateLimit(request, nowMs) {
+  const ip = (request.headers.get('CF-Connecting-IP') || 'unknown').trim() || 'unknown'
+  const existing = rateLimitBuckets.get(ip)
+
+  if (existing && nowMs < existing.resetAt) {
+    if (existing.count >= RATE_LIMIT_MAX_REQUESTS) {
+      return {
+        limited: true,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - nowMs) / 1000)),
+      }
+    }
+    existing.count += 1
+    return { limited: false, retryAfterSec: 0 }
+  }
+
+  if (existing) {
+    rateLimitBuckets.delete(ip)
+  }
+
+  if (rateLimitBuckets.size >= RATE_LIMIT_MAX_ENTRIES) {
+    for (const [key, entry] of rateLimitBuckets) {
+      if (nowMs >= entry.resetAt) {
+        rateLimitBuckets.delete(key)
+      }
+    }
+    while (rateLimitBuckets.size >= RATE_LIMIT_MAX_ENTRIES) {
+      const oldestKey = rateLimitBuckets.keys().next().value
+      if (oldestKey === undefined) break
+      rateLimitBuckets.delete(oldestKey)
+    }
+  }
+
+  rateLimitBuckets.set(ip, {
+    count: 1,
+    resetAt: nowMs + RATE_LIMIT_WINDOW_MS,
+  })
+  return { limited: false, retryAfterSec: 0 }
 }
 
 function normalizeSpotifyPreviewUrl(raw) {
@@ -178,16 +293,90 @@ function buildDiscordWebhookPayload(submission) {
 }
 
 async function handleSubmissionPost(request, env) {
+  const allowedOrigin = getAllowedPostOrigin(request, env)
+  if (!allowedOrigin) {
+    return submissionJsonResponse({ ok: false, error: 'Origin not allowed.' }, 403, null)
+  }
+
+  const rateLimit = checkRateLimit(request, Date.now())
+  if (rateLimit.limited) {
+    return submissionJsonResponse(
+      { ok: false, error: 'Too many submissions. Please try again later.' },
+      429,
+      allowedOrigin,
+      { 'Retry-After': String(rateLimit.retryAfterSec) },
+    )
+  }
+
+  let rawText = ''
+  try {
+    rawText = await request.text()
+  } catch {
+    return submissionJsonResponse(
+      { ok: false, error: 'Unable to read request body.' },
+      400,
+      allowedOrigin,
+    )
+  }
+
+  if (rawText.length > MAX_SUBMISSION_BODY_CHARS) {
+    return submissionJsonResponse(
+      { ok: false, error: 'Payload too large.' },
+      413,
+      allowedOrigin,
+    )
+  }
+
   let body = null
   try {
-    body = await request.json()
+    body = JSON.parse(rawText)
   } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON payload.' }, 400)
+    return submissionJsonResponse(
+      { ok: false, error: 'Invalid JSON payload.' },
+      400,
+      allowedOrigin,
+    )
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return submissionJsonResponse(
+      { ok: false, error: 'Invalid JSON payload.' },
+      400,
+      allowedOrigin,
+    )
+  }
+
+  if (typeof body.website === 'string' && body.website.trim().length > 0) {
+    const nowMs = Date.now()
+    return submissionJsonResponse(
+      {
+        ok: true,
+        delivered: false,
+        webhookConfigured: false,
+        autoPinned: false,
+        submission: {
+          id: `worker-${nowMs}`,
+          kind: body.kind === 'song' ? 'song' : 'note',
+          message: '',
+          songTitle: null,
+          artist: null,
+          link: null,
+          featured: false,
+          createdAtMs: nowMs,
+        },
+      },
+      200,
+      allowedOrigin,
+    )
   }
 
   const validation = validateSubmissionPayload(body)
   if (!validation.valid) {
-    return jsonResponse({ ok: false, error: validation.error }, 400)
+    return submissionJsonResponse(
+      { ok: false, error: validation.error },
+      400,
+      allowedOrigin,
+    )
   }
 
   const autoPinned = false
@@ -204,7 +393,7 @@ async function handleSubmissionPost(request, env) {
         signal: AbortSignal.timeout(6000),
       })
       if (!discordRes.ok) {
-        return jsonResponse(
+        return submissionJsonResponse(
           {
             ok: false,
             delivered: false,
@@ -214,11 +403,12 @@ async function handleSubmissionPost(request, env) {
             error: 'Discord webhook rejected the submission.',
           },
           502,
+          allowedOrigin,
         )
       }
       delivered = true
     } catch {
-      return jsonResponse(
+      return submissionJsonResponse(
         {
           ok: false,
           delivered: false,
@@ -228,32 +418,51 @@ async function handleSubmissionPost(request, env) {
           error: 'Unable to reach Discord webhook right now.',
         },
         502,
+        allowedOrigin,
       )
     }
   }
 
   const nowMs = Date.now()
-  return jsonResponse({
-    ok: true,
-    delivered,
-    webhookConfigured,
-    autoPinned,
-    submission: {
-      id: `worker-${nowMs}`,
-      ...validation.data,
-      featured: false,
-      createdAtMs: nowMs,
+  return submissionJsonResponse(
+    {
+      ok: true,
+      delivered,
+      webhookConfigured,
+      autoPinned,
+      submission: {
+        id: `worker-${nowMs}`,
+        ...validation.data,
+        featured: false,
+        createdAtMs: nowMs,
+      },
     },
-  })
+    200,
+    allowedOrigin,
+  )
 }
 
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url)
+
     if (request.method === 'OPTIONS') {
+      const requestedMethod = (request.headers.get('Access-Control-Request-Method') || '').toUpperCase()
+      if (requestedMethod === 'POST' || url.pathname === '/submissions') {
+        const allowedOrigin = getAllowedPostOrigin(request, env)
+        if (!allowedOrigin) {
+          return new Response(null, {
+            status: 403,
+            headers: buildSubmissionCorsHeaders(null),
+          })
+        }
+        return new Response(null, {
+          status: 204,
+          headers: buildSubmissionCorsHeaders(allowedOrigin),
+        })
+      }
       return new Response(null, { status: 204, headers: CORS_HEADERS })
     }
-
-    const url = new URL(request.url)
 
     if (request.method === 'POST' && (url.pathname === '/submissions' || url.pathname === '/')) {
       return handleSubmissionPost(request, env)

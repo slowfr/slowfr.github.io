@@ -16,6 +16,13 @@ import {
 } from 'react'
 import { FAVORITE_SONGS, type FavoriteSongEntry } from '../data/favoriteSongs'
 import {
+  MOTION_DURATION,
+  MOTION_EASE,
+  MOTION_STAGGER,
+  useRevealOnScroll,
+} from '../lib/motion'
+import { KineticSectionHeading } from './KineticSectionHeading'
+import {
   buildPlaceholderCoverDataUri,
   buildSongCardTheme,
   computeHorizontalSliderRatio,
@@ -30,10 +37,11 @@ import {
   resolveSongPreviewTarget,
 } from '../utils/favoriteAudio'
 import {
-  calculateAudioPreviewProgress,
   clampPreviewVolume,
   DEFAULT_PREVIEW_VOLUME,
+  resolvePreloadedPreviewDisplay,
   resolvePreviewRequestUrl,
+  type PreloadedAudioPreviewDisplay,
   type PreviewPlaybackState,
   type SpotifyPreviewResolution,
 } from '../utils/spotifyPreview'
@@ -81,6 +89,70 @@ export function FavoriteSongsShelf() {
   const activeSongIdRef = useRef<string | null>(null)
   const pendingSeekSecRef = useRef<number>(0)
   const lastPositiveVolumeRef = useRef<number>(DEFAULT_PREVIEW_VOLUME)
+  const resolvedPreviewUrlByIdRef = useRef<Record<string, string>>({})
+  const podiumRef = useRef<HTMLDivElement>(null)
+  const podiumFirstRef = useRef<HTMLDivElement>(null)
+  const podiumSecondRef = useRef<HTMLDivElement>(null)
+  const podiumThirdRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const rowWrapperRefs = useRef<Array<HTMLDivElement | null>>([])
+
+  useRevealOnScroll({
+    triggerRef: podiumRef,
+    getItems: ({ isCoarse }) =>
+      isCoarse
+        ? [
+            {
+              target: [
+                podiumFirstRef.current,
+                podiumSecondRef.current,
+                podiumThirdRef.current,
+              ],
+              from: { y: 26, opacity: 0 },
+              duration: 0.55,
+              ease: MOTION_EASE.out,
+              stagger: 0.07,
+              at: 0,
+            },
+          ]
+        : [
+            {
+              target: podiumSecondRef.current,
+              from: { x: -40, y: 50, opacity: 0 },
+              duration: MOTION_DURATION.base,
+              ease: MOTION_EASE.out,
+              at: 0,
+            },
+            {
+              target: podiumThirdRef.current,
+              from: { x: 40, y: 50, opacity: 0 },
+              duration: MOTION_DURATION.base,
+              ease: MOTION_EASE.out,
+              at: 0.08,
+            },
+            {
+              target: podiumFirstRef.current,
+              from: { y: 80, scale: 0.95, opacity: 0 },
+              duration: MOTION_DURATION.reveal,
+              ease: MOTION_EASE.out,
+              at: 0.18,
+            },
+          ],
+  })
+
+  useRevealOnScroll({
+    triggerRef: listRef,
+    getItems: ({ isCoarse }) => [
+      {
+        target: rowWrapperRefs.current,
+        from: { y: isCoarse ? 22 : 28, opacity: 0 },
+        duration: isCoarse ? 0.55 : MOTION_DURATION.base,
+        ease: MOTION_EASE.out,
+        stagger: isCoarse ? 0.07 : MOTION_STAGGER.cards,
+        at: 0,
+      },
+    ],
+  })
 
   useEffect(() => {
     activeSongIdRef.current = activeSongId
@@ -112,6 +184,119 @@ export function FavoriteSongsShelf() {
       audio.volume = effectiveVolume
     }
   }, [effectiveVolume])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return
+    let cancelled = false
+    const hostname = window.location.hostname
+    const configuredEndpoint = import.meta.env.VITE_SPOTIFY_PREVIEW_API_URL
+    const cleanups: Array<() => void> = []
+
+    const probeSongMetadata = async (song: FavoriteSongEntry) => {
+      const target = resolveSongPreviewTarget(
+        song,
+        hostname,
+        configuredEndpoint,
+      )
+
+      let probeUrl: string | null =
+        resolvedPreviewUrlByIdRef.current[song.id] ?? target.directUrl ?? null
+
+      if (!probeUrl && target.spotifyResolverUrl) {
+        try {
+          const res = await fetch(target.spotifyResolverUrl)
+          if (res.ok) {
+            const payload = (await res.json()) as SpotifyPreviewResolution
+            if (payload.previewUrl) {
+              probeUrl = payload.previewUrl
+              resolvedPreviewUrlByIdRef.current[song.id] = payload.previewUrl
+            }
+          }
+        } catch {
+          probeUrl = null
+        }
+      }
+
+      if (cancelled || !probeUrl) return
+
+      const probe = new Audio()
+      probe.crossOrigin = 'anonymous'
+      probe.preload = 'metadata'
+      let triedFallback = false
+
+      const cleanupProbe = () => {
+        probe.onloadedmetadata = null
+        probe.ondurationchange = null
+        probe.onerror = null
+        probe.removeAttribute('src')
+        probe.load()
+      }
+      cleanups.push(cleanupProbe)
+
+      const recordDuration = () => {
+        if (cancelled) return
+        if (Number.isFinite(probe.duration) && probe.duration > 0) {
+          const realDuration = probe.duration
+          setDurationById((prev) =>
+            prev[song.id] === realDuration
+              ? prev
+              : { ...prev, [song.id]: realDuration },
+          )
+          cleanupProbe()
+        }
+      }
+
+      probe.onloadedmetadata = recordDuration
+      probe.ondurationchange = recordDuration
+      probe.onerror = async () => {
+        if (cancelled) return
+        if (!triedFallback && target.directUrl && song.spotifyTrackId) {
+          triedFallback = true
+          const fallbackUrl = resolvePreviewRequestUrl(
+            song.spotifyTrackId,
+            hostname,
+            configuredEndpoint,
+          )
+          if (fallbackUrl) {
+            try {
+              const res = await fetch(fallbackUrl)
+              if (res.ok) {
+                const payload = (await res.json()) as SpotifyPreviewResolution
+                if (
+                  !cancelled &&
+                  payload.previewUrl &&
+                  payload.previewUrl !== probeUrl
+                ) {
+                  probeUrl = payload.previewUrl
+                  resolvedPreviewUrlByIdRef.current[song.id] = payload.previewUrl
+                  probe.src = payload.previewUrl
+                  probe.load()
+                  return
+                }
+              }
+            } catch {
+              // Ignore probe failure and clean up below
+            }
+          }
+        }
+        cleanupProbe()
+      }
+
+      probe.src = probeUrl
+      probe.load()
+    }
+
+    for (const song of FAVORITE_SONGS) {
+      void probeSongMetadata(song)
+    }
+
+    return () => {
+      cancelled = true
+      for (const cleanup of cleanups) {
+        cleanup()
+      }
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -206,9 +391,13 @@ export function FavoriteSongsShelf() {
       revokeBlobUrl()
 
       const savedSeek = elapsedById[song.id] ?? 0
-      const baseDuration = durationById[song.id] ?? (song.durationSec || 30)
+      const baseDuration = durationById[song.id]
       pendingSeekSecRef.current =
-        savedSeek > 0 && savedSeek < baseDuration - 0.25 ? savedSeek : 0
+        savedSeek > 0 &&
+        baseDuration !== undefined &&
+        savedSeek < baseDuration - 0.25
+          ? savedSeek
+          : 0
 
       activeSongIdRef.current = song.id
       setActiveSongId(song.id)
@@ -223,7 +412,8 @@ export function FavoriteSongsShelf() {
         import.meta.env.VITE_SPOTIFY_PREVIEW_API_URL,
       )
 
-      let playableUrl: string | null = target.directUrl
+      let playableUrl: string | null =
+        resolvedPreviewUrlByIdRef.current[song.id] ?? target.directUrl
 
       if (!playableUrl && target.spotifyResolverUrl) {
         try {
@@ -231,6 +421,9 @@ export function FavoriteSongsShelf() {
           if (res.ok) {
             const payload = (await res.json()) as SpotifyPreviewResolution
             playableUrl = payload.previewUrl ?? null
+            if (playableUrl) {
+              resolvedPreviewUrlByIdRef.current[song.id] = playableUrl
+            }
           }
         } catch {
           playableUrl = null
@@ -307,7 +500,10 @@ export function FavoriteSongsShelf() {
 
   const handleSeekRatio = useCallback(
     (song: FavoriteSongEntry, ratio: number) => {
-      const cardDuration = durationById[song.id] ?? (song.durationSec || 30)
+      const cardDuration = durationById[song.id]
+      if (!cardDuration || !Number.isFinite(cardDuration) || cardDuration <= 0) {
+        return
+      }
       const targetSec = computeScrubTargetTimeSec(ratio, cardDuration)
       setElapsedById((prev) => ({ ...prev, [song.id]: targetSec }))
 
@@ -386,9 +582,9 @@ export function FavoriteSongsShelf() {
 
   const renderScrubber = (
     song: FavoriteSongEntry,
-    cardDuration: number,
+    cardDuration: number | undefined,
     cardElapsed: number,
-    progress: ReturnType<typeof calculateAudioPreviewProgress>,
+    progress: PreloadedAudioPreviewDisplay,
     accentColor: string,
   ) => (
     <div className="min-w-0 flex-1">
@@ -398,9 +594,13 @@ export function FavoriteSongsShelf() {
         data-testid={`favorite-song-scrubber-${song.id}`}
         aria-label={`Playback position for ${song.title}`}
         aria-valuemin={0}
-        aria-valuemax={Math.round(cardDuration)}
+        aria-valuemax={cardDuration ? Math.round(cardDuration) : 0}
         aria-valuenow={Math.round(cardElapsed)}
-        aria-valuetext={`${progress.elapsedLabel} of ${progress.durationLabel}`}
+        aria-valuetext={
+          progress.isDurationLoaded
+            ? `${progress.elapsedLabel} of ${progress.durationLabel}`
+            : `${progress.elapsedLabel} of loading duration`
+        }
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
           handleScrubPointer(song, e)
@@ -410,7 +610,7 @@ export function FavoriteSongsShelf() {
           handleScrubPointer(song, e)
         }}
         onKeyDown={(e) => {
-          const stepRatio = 2 / Math.max(10, cardDuration)
+          const stepRatio = 2 / Math.max(10, cardDuration ?? 10)
           if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
             e.preventDefault()
             handleSeekRatio(song, progress.progressRatio + stepRatio)
@@ -448,7 +648,12 @@ export function FavoriteSongsShelf() {
 
       <div className="flex items-center justify-between font-sans text-[11px] tabular-nums text-ink/75">
         <span>{progress.elapsedLabel}</span>
-        <span>{progress.durationLabel}</span>
+        <span
+          data-testid={`favorite-song-duration-${song.id}`}
+          data-duration-loaded={progress.isDurationLoaded ? 'true' : 'false'}
+        >
+          {progress.durationLabel}
+        </span>
       </div>
     </div>
   )
@@ -464,9 +669,9 @@ export function FavoriteSongsShelf() {
     const isPlaying = isSelected && playbackState === 'playing'
     const isPaused = isSelected && playbackState === 'paused'
 
-    const cardDuration = durationById[song.id] ?? (song.durationSec || 30)
+    const cardDuration = durationById[song.id]
     const cardElapsed = elapsedById[song.id] ?? 0
-    const progress = calculateAudioPreviewProgress(cardElapsed, cardDuration)
+    const progress = resolvePreloadedPreviewDisplay(cardElapsed, cardDuration)
 
     const fallbackPalette = getFallbackAlbumPalette(rankIndex)
     const palette = palettesById[song.id] ?? fallbackPalette
@@ -499,6 +704,13 @@ export function FavoriteSongsShelf() {
         ? 'text-[1.05rem] sm:text-lg'
         : 'text-[0.95rem] sm:text-[1rem]'
 
+    const podiumWrapperRef =
+      rankIndex === 0
+        ? podiumFirstRef
+        : rankIndex === 1
+          ? podiumSecondRef
+          : podiumThirdRef
+
     return (
       <div
         key={song.id}
@@ -509,9 +721,10 @@ export function FavoriteSongsShelf() {
             : undefined
         }
       >
-        <SquircleFrame
-          as="article"
-          cornerExtent={cardCornerExtent}
+        <div ref={podiumWrapperRef}>
+          <SquircleFrame
+            as="article"
+            cornerExtent={cardCornerExtent}
           borderColor={
             isPlaying || isPaused ? theme.accentColor : theme.borderColor
           }
@@ -538,6 +751,8 @@ export function FavoriteSongsShelf() {
                 alt={`${song.title} — ${song.artist} cover artwork`}
                 crossOrigin={useFallbackCover ? undefined : 'anonymous'}
                 draggable={false}
+                loading="lazy"
+                decoding="async"
                 onLoad={(e) => {
                   const sampled = samplePaletteFromImageElement(
                     e.currentTarget,
@@ -660,7 +875,8 @@ export function FavoriteSongsShelf() {
               )}
             </div>
           </div>
-        </SquircleFrame>
+          </SquircleFrame>
+        </div>
       </div>
     )
   }
@@ -671,9 +887,9 @@ export function FavoriteSongsShelf() {
     const isPlaying = isSelected && playbackState === 'playing'
     const isPaused = isSelected && playbackState === 'paused'
 
-    const cardDuration = durationById[song.id] ?? (song.durationSec || 30)
+    const cardDuration = durationById[song.id]
     const cardElapsed = elapsedById[song.id] ?? 0
-    const progress = calculateAudioPreviewProgress(cardElapsed, cardDuration)
+    const progress = resolvePreloadedPreviewDisplay(cardElapsed, cardDuration)
 
     const fallbackPalette = getFallbackAlbumPalette(rankIndex)
     const palette = palettesById[song.id] ?? fallbackPalette
@@ -687,10 +903,15 @@ export function FavoriteSongsShelf() {
     const rankLabel = String(rankIndex + 1).padStart(2, '0')
 
     return (
-      <SquircleFrame
+      <div
         key={song.id}
-        as="article"
-        cornerExtent={24}
+        ref={(el) => {
+          rowWrapperRefs.current[rankIndex - 3] = el
+        }}
+      >
+        <SquircleFrame
+          as="article"
+          cornerExtent={24}
         borderColor={
           isPlaying || isPaused ? theme.accentColor : theme.borderColor
         }
@@ -724,6 +945,8 @@ export function FavoriteSongsShelf() {
               alt={`${song.title} — ${song.artist} cover artwork`}
               crossOrigin={useFallbackCover ? undefined : 'anonymous'}
               draggable={false}
+              loading="lazy"
+              decoding="async"
               onLoad={(e) => {
                 const sampled = samplePaletteFromImageElement(
                   e.currentTarget,
@@ -811,7 +1034,8 @@ export function FavoriteSongsShelf() {
             </a>
           )}
         </div>
-      </SquircleFrame>
+        </SquircleFrame>
+      </div>
     )
   }
 
@@ -823,9 +1047,7 @@ export function FavoriteSongsShelf() {
     >
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-end justify-between gap-6 border-b border-ink/10 px-6 pb-8 md:px-12">
         <div>
-          <h2 className="font-display text-[clamp(2.2rem,5vw,3.75rem)] leading-[0.9] tracking-tight text-ink">
-            songs
-          </h2>
+          <KineticSectionHeading text="songs" />
           <p className="mt-3 max-w-xl font-sans text-sm text-muted sm:text-[1rem]">
             Tracks on repeat — top 3 rotation and shelf.
           </p>
@@ -924,6 +1146,7 @@ export function FavoriteSongsShelf() {
 
       <div className="mx-auto mt-10 w-full max-w-6xl px-6 md:px-12">
         <div
+          ref={podiumRef}
           data-testid="songs-podium"
           className="grid grid-cols-1 gap-4 md:grid-cols-[1.09fr_1.28fr_0.93fr] md:items-end md:gap-2.5 lg:gap-3"
         >
@@ -934,6 +1157,7 @@ export function FavoriteSongsShelf() {
 
         {rest.length > 0 && (
           <div
+            ref={listRef}
             data-testid="songs-list"
             className="mt-8 flex flex-col gap-3"
           >

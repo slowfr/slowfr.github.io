@@ -161,7 +161,7 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
         return
       }
 
-      if (now - lastRenderTime >= 40) {
+      if (now - lastRenderTime >= 65) {
         lastRenderTime = now
         setBootElapsedSec(elapsedSec)
       }
@@ -491,7 +491,7 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
 
           {bootFrame.phase !== 'blackout' ? (
             <div className="pt-3 text-center">
-              <span className="font-mono text-[10px] tracking-[0.2em] text-muted/55 uppercase">
+              <span className="font-mono text-[10px] tracking-[0.2em] text-muted/85 uppercase">
                 click or press any key to skip
               </span>
             </div>
@@ -546,7 +546,7 @@ export function IntroLoader({ onMorphStart, onComplete }: IntroLoaderProps) {
             >
               {cutsceneLine}
             </p>
-            <span className="font-mono text-[10px] tracking-[0.2em] text-muted/65 uppercase">
+            <span className="font-mono text-[10px] tracking-[0.2em] text-muted/85 uppercase">
               click or press any key to skip
             </span>
           </div>

@@ -2,8 +2,8 @@ export const SCENE_IDS = ['tech', 'gaming', 'music', 'photography'] as const
 export type SceneId = (typeof SCENE_IDS)[number]
 
 export const SCENE_HOLD_DURATION = 0.65
-export const DESKTOP_SCENE_DISTANCE_FACTOR = 0.34
-export const DESKTOP_SCENE_DISTANCE_MAX_PX = 300
+export const DESKTOP_SCENE_DISTANCE_FACTOR = 0.54
+export const DESKTOP_SCENE_DISTANCE_MAX_PX = 480
 export const TOUCH_SCENE_DISTANCE_FACTOR = 1.52
 export const TOUCH_MIN_SCENE_DISTANCE_PX = 520
 

@@ -698,7 +698,7 @@ export function ConstantaWeather({
     >
       <div
         className={`relative z-10 grid grid-cols-2 ${
-          embedded ? 'gap-x-7 gap-y-6 sm:gap-x-10 sm:gap-y-7' : ''
+          embedded ? 'gap-x-5 gap-y-4 sm:gap-x-8 sm:gap-y-5' : ''
         }`}
       >
         {/* Top-left: Temperature & weather */}
@@ -708,7 +708,7 @@ export function ConstantaWeather({
           data-weather-scene={weatherScene}
           className={`relative flex flex-col justify-between overflow-hidden ${
             embedded
-              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              ? 'min-h-[108px] py-0.5 sm:min-h-[116px]'
               : 'min-h-[136px] border-b border-r border-ink/10 p-4 sm:min-h-[146px]'
           }`}
         >
@@ -845,7 +845,7 @@ export function ConstantaWeather({
           data-telemetry-cluster="weather-moon"
           className={`flex flex-col justify-between ${
             embedded
-              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              ? 'min-h-[108px] py-0.5 sm:min-h-[116px]'
               : 'min-h-[136px] border-b border-ink/10 p-4 sm:min-h-[146px]'
           }`}
         >
@@ -856,11 +856,11 @@ export function ConstantaWeather({
             </p>
           </div>
 
-          <div className="my-auto flex items-center justify-center py-1">
+          <div className="my-auto flex items-center justify-center py-0.5">
             <svg
               viewBox="0 0 80 80"
               aria-hidden="true"
-              className="h-12 w-12 shrink-0 sm:h-16 sm:w-16"
+              className="h-11 w-11 shrink-0 sm:h-14 sm:w-14"
             >
               <defs>
                 <clipPath id="moon-disc-clip">
@@ -916,7 +916,7 @@ export function ConstantaWeather({
           data-telemetry-cluster="weather-solar"
           className={`flex flex-col justify-between ${
             embedded
-              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              ? 'min-h-[108px] py-0.5 sm:min-h-[116px]'
               : 'min-h-[136px] border-r border-ink/10 p-4 sm:min-h-[146px]'
           }`}
         >
@@ -1031,7 +1031,7 @@ export function ConstantaWeather({
           data-telemetry-cluster="clock"
           className={`flex flex-col justify-between ${
             embedded
-              ? 'min-h-[124px] py-1 sm:min-h-[132px]'
+              ? 'min-h-[108px] py-0.5 sm:min-h-[116px]'
               : 'min-h-[136px] p-4 sm:min-h-[146px]'
           }`}
         >
@@ -1046,7 +1046,7 @@ export function ConstantaWeather({
               type="button"
               data-testid="constanta-clock"
               onClick={handleToggleClockFormat}
-              aria-label={`Constanța time: ${clockInfo.fullLabel} (${
+              aria-label={`${clockInfo.fullLabel}, Constanța time (${
                 is12Hour ? '12-hour AM/PM' : '24-hour military'
               }, click to toggle format)`}
               className="group flex cursor-pointer items-center justify-center font-display text-[clamp(1.05rem,4.6vw,1.45rem)] leading-none tabular-nums text-ink transition-opacity hover:opacity-90 sm:text-[clamp(1.35rem,2.3vw,1.9rem)]"
@@ -1095,7 +1095,7 @@ export function ConstantaWeather({
                 data-visible={is12Hour ? 'true' : 'false'}
                 aria-hidden={!is12Hour}
                 style={{ width: 0, marginLeft: 0, opacity: 0 }}
-                className="inline-flex shrink-0 self-end pb-[0.2em] items-baseline overflow-hidden whitespace-nowrap font-display text-[11px] font-medium tracking-tight text-muted/90 select-none transition-colors group-hover:text-ink sm:text-xs"
+                className="inline-flex shrink-0 self-end pb-[0.2em] items-baseline overflow-hidden whitespace-nowrap font-display text-[11px] font-medium tracking-[0.01em] text-muted/90 select-none transition-colors group-hover:text-ink sm:text-xs"
               >
                 <span
                   ref={periodInnerRef}

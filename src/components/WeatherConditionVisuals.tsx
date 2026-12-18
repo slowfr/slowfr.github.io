@@ -447,7 +447,8 @@ export function WeatherBoxBackdrop({
     let height = 0
     let dpr = 1
     let rafId = 0
-    let isVisible = true
+    let isVisible = false
+    let isTabVisible = !document.hidden
     let lastTime = performance.now()
     const startTime = lastTime
 
@@ -771,35 +772,57 @@ export function WeatherBoxBackdrop({
     })
     ro.observe(canvas)
 
+    const loop = (now: number) => {
+      rafId = 0
+      if (!isVisible || !isTabVisible || reducedMotion) return
+      drawFrame(now)
+      rafId = window.requestAnimationFrame(loop)
+    }
+
+    const startLoop = () => {
+      if (isVisible && isTabVisible && !reducedMotion && rafId === 0) {
+        lastTime = performance.now()
+        rafId = window.requestAnimationFrame(loop)
+      }
+    }
+
+    const stopLoop = () => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+    }
+
     const io = new IntersectionObserver(
       ([entry]) => {
         isVisible = Boolean(entry?.isIntersecting)
-        if (isVisible && !reducedMotion && rafId === 0) {
-          lastTime = performance.now()
-          rafId = window.requestAnimationFrame(loop)
+        if (isVisible) {
+          startLoop()
+        } else {
+          stopLoop()
         }
       },
       { threshold: 0.05 },
     )
     io.observe(canvas)
 
-    const loop = (now: number) => {
-      rafId = 0
-      if (!isVisible || reducedMotion) return
-      drawFrame(now)
-      rafId = window.requestAnimationFrame(loop)
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden
+      if (!isTabVisible) {
+        stopLoop()
+      } else {
+        startLoop()
+      }
     }
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
-    if (reducedMotion) {
-      drawFrame(performance.now())
-    } else {
-      rafId = window.requestAnimationFrame(loop)
-    }
+    drawFrame(performance.now())
 
     return () => {
-      if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      stopLoop()
       ro.disconnect()
       io.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [scene, isDay, reducedMotion])
 

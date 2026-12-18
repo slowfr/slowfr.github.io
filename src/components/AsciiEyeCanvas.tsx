@@ -161,6 +161,10 @@ export const AsciiEyeCanvas = forwardRef<AsciiEyeCanvasHandle, AsciiEyeCanvasPro
       let rafId = 0
 
       const loop = (now: number) => {
+        if (document.hidden) {
+          rafId = 0
+          return
+        }
         const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000))
         lastTime = now
 
@@ -174,8 +178,30 @@ export const AsciiEyeCanvas = forwardRef<AsciiEyeCanvasHandle, AsciiEyeCanvasPro
         rafId = window.requestAnimationFrame(loop)
       }
 
-      rafId = window.requestAnimationFrame(loop)
-      return () => window.cancelAnimationFrame(rafId)
+      const startLoop = () => {
+        if (document.hidden || rafId !== 0) return
+        lastTime = performance.now()
+        lastDraw = lastTime
+        rafId = window.requestAnimationFrame(loop)
+      }
+
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          if (rafId !== 0) {
+            window.cancelAnimationFrame(rafId)
+            rafId = 0
+          }
+        } else {
+          startLoop()
+        }
+      }
+
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      startLoop()
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+        if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      }
     }, [paused, reducedMotion])
 
     return (

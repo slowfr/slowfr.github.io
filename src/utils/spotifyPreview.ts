@@ -14,8 +14,13 @@ export interface SpotifyPreviewResolution {
 
 export function shouldUseLocalPreviewApi(hostname: string): boolean {
   const normalized = hostname.trim().toLowerCase()
-  if (!normalized) return false
-  return !normalized.endsWith('.github.io')
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized === '0.0.0.0' ||
+    normalized.endsWith('.localhost')
+  )
 }
 
 export function isValidSpotifyTrackId(trackId: string): boolean {
@@ -122,6 +127,35 @@ export function calculateAudioPreviewProgress(
     elapsedLabel: formatTrackDuration(clampedElapsed),
     durationLabel: formatTrackDuration(safeDuration),
     progressRatio: Math.min(1, Math.max(0, clampedElapsed / safeDuration)),
+  }
+}
+
+export interface PreloadedAudioPreviewDisplay extends AudioPreviewProgressState {
+  isDurationLoaded: boolean
+}
+
+export function resolvePreloadedPreviewDisplay(
+  currentTimeSec: number,
+  loadedDurationSec: number | null | undefined,
+): PreloadedAudioPreviewDisplay {
+  if (
+    typeof loadedDurationSec === 'number' &&
+    Number.isFinite(loadedDurationSec) &&
+    loadedDurationSec > 0
+  ) {
+    return {
+      ...calculateAudioPreviewProgress(currentTimeSec, loadedDurationSec),
+      isDurationLoaded: true,
+    }
+  }
+
+  const clampedElapsed =
+    Number.isFinite(currentTimeSec) && currentTimeSec > 0 ? currentTimeSec : 0
+  return {
+    elapsedLabel: formatTrackDuration(clampedElapsed),
+    durationLabel: '--:--',
+    progressRatio: 0,
+    isDurationLoaded: false,
   }
 }
 

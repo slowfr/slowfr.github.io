@@ -1,6 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  clampScrollVelocity,
+  computeVelocityScaleX,
+  computeVelocitySkewDeg,
+  computeVelocityTrackingEm,
+  dampScrollVelocity,
+  MARQUEE_MOTION,
+  MASKED_CHAR_TRAVEL,
+  MOTION_DURATION,
+  MOTION_EASE,
+  SCENE_VELOCITY_CONFIG,
+  SCROLL_VELOCITY_CONFIG,
+  SPLIT_MASK_DESCENDER_PADDING,
+} from '../src/utils/motionMath.ts'
+import {
   buildMoonDiscPath,
   calculateDaylightState,
   calculateMoonPhase,
@@ -45,6 +59,7 @@ import {
   extractSpotifyEmbedPreviewUrl,
   isValidSpotifyTrackId,
   normalizeConfiguredPreviewEndpoint,
+  resolvePreloadedPreviewDisplay,
   resolvePreviewRequestUrl,
   shouldUseLocalPreviewApi,
   VISUALIZER_BAR_COUNT,
@@ -91,6 +106,7 @@ import {
 import {
   computeSceneFieldMorph,
   dampSceneProgress,
+  detectSoftwareWebGLRendererString,
   interpolateSceneGradient,
   SCENE_PALETTES,
 } from '../src/lib/sceneField.ts'
@@ -133,15 +149,11 @@ import {
 } from '../src/utils/telemetryField.ts'
 import {
   buildDiscordWebhookPayload,
-  isAutoPinFlagEnabled,
   isSubmissionsRouteUnavailableStatus,
   isValidDiscordWebhookUrl,
-  mergePinnedSubmissions,
-  parseFirestorePinnedDoc,
   resolveSubmissionsRequestUrl,
   SUBMISSION_LIMITS,
   validateSubmissionDraft,
-  type PinnedSubmissionItem,
 } from '../src/utils/submissions.ts'
 import {
   buildAmbientPreviewWavBytes,
@@ -166,20 +178,6 @@ import {
 } from '../src/utils/squircle.ts'
 import { FAVORITE_SONGS } from '../src/data/favoriteSongs.ts'
 import { QUOTES } from '../src/data/quotes.ts'
-import {
-  computePressureFrame,
-  computePressureLayerVisuals,
-  computePressureTargetsInto,
-  computeQuoteDisplayTypography,
-  createCharSpringStates,
-  createPressureScratch,
-  createPressureTargetArray,
-  formatQuoteVariationSettings,
-  PRESSURE_TEXT_CONFIG,
-  scalePressureConfigForFontSize,
-  splitQuoteWords,
-  stepPressureSprings,
-} from '../src/utils/pressureText.ts'
 
 test('parseWeatherResponse extracts finite metrics and local HH:mm sunrise/sunset', () => {
   const parsed = parseWeatherResponse({
@@ -419,6 +417,8 @@ test('vite-plugin-pixel-gallery EXIF formatting matches specification', () => {
 
   assert.equal(record.id, 'photo-1')
   assert.equal(record.src, '/photos/34305.jpg')
+  assert.equal(record.grid.jpeg, '/photos/34305.jpg')
+  assert.equal(record.full.jpeg, '/photos/34305.jpg')
   assert.equal(record.camera, 'Pixel 7 Pro')
   assert.equal(record.specs, '24mm · f/1.9 · 1/250s · ISO 64')
   assert.equal(record.date, 'Aug 2025')
@@ -426,7 +426,7 @@ test('vite-plugin-pixel-gallery EXIF formatting matches specification', () => {
   assert.equal(record.height, 3072)
 
   const emptyRecord = buildPhotoRecord('fallback.jpg', 1, null)
-  assert.equal(emptyRecord.camera, 'Pixel 7 Pro')
+  assert.equal(emptyRecord.camera, '')
   assert.equal(emptyRecord.specs, '')
   assert.equal(emptyRecord.date, null)
 })
@@ -465,8 +465,8 @@ test('touch scroll helpers scale pinned distance and advance one scene cleanly w
   assert.equal(isTouchOrCoarsePointer(true, 0), true)
   assert.equal(isTouchOrCoarsePointer(false, 5), true)
 
-  // Desktop preserves compact 300px/scene distance; touch expands to ~152vh/scene
-  assert.equal(computeScenePinDistance(4, 900, false), 1200)
+  // Desktop allocates 480px/scene distance for kinetic typography pacing; touch expands to ~152vh/scene
+  assert.equal(computeScenePinDistance(4, 900, false), 1920)
   assert.equal(computeScenePinDistance(4, 844, true), 5132)
   assert.equal(computeScenePinDistance(4, 1180, true), 7176)
   assert.equal(resolveSceneScrollContainerHeight(844, 920), 844)
@@ -877,6 +877,7 @@ test('parseLanyardResponse and calculateSpotifyProgress parse Discord, game, and
         username: 'numaiambere',
         global_name: 'vīx2pøwerëd',
         avatar: '87280089efb79b0d553a96190e81e050',
+        avatar_decoration_data: { asset: 'a_decor123' },
         primary_guild: { identity_enabled: true, tag: 'ʚɞ' },
       },
       discord_status: 'idle',
@@ -895,6 +896,10 @@ test('parseLanyardResponse and calculateSpotifyProgress parse Discord, game, and
   assert.equal(parsedIdle.gameActivity?.name, 'Fortnite')
   assert.equal(parsedIdle.spotify, null)
   assert.ok(parsedIdle.user.avatarUrl?.includes('805446922901913641'))
+  assert.equal(
+    parsedIdle.user.decorationUrl,
+    'https://cdn.discordapp.com/avatar-decoration-presets/a_decor123.png?size=96&passthrough=false',
+  )
 
   // Direct WebSocket PRESENCE_UPDATE format (unwrapped) with active Spotify track
   const parsedSpotify = parseLanyardResponse({
@@ -1018,6 +1023,18 @@ test('spotifyPreview helpers validate track IDs, extract preview URLs, and compu
     elapsedLabel: '0:00',
     durationLabel: '0:30',
     progressRatio: 0,
+  })
+  assert.deepEqual(resolvePreloadedPreviewDisplay(0, undefined), {
+    elapsedLabel: '0:00',
+    durationLabel: '--:--',
+    progressRatio: 0,
+    isDurationLoaded: false,
+  })
+  assert.deepEqual(resolvePreloadedPreviewDisplay(4, 17.6), {
+    elapsedLabel: '0:04',
+    durationLabel: '0:17',
+    progressRatio: 4 / 17.6,
+    isDurationLoaded: true,
   })
 
   // Vertical volume slider starts at 50% and maps top=100%, middle=50%, bottom=0%
@@ -1551,7 +1568,7 @@ test('validateSubmissionDraft enforces note & song rules, strips control bytes, 
   assert.equal(validSong.data?.link, 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT')
 })
 
-test('Discord webhook validation, mention neutralization, endpoint routing, and pinning helpers behave safely', () => {
+test('Discord webhook validation, mention neutralization, and endpoint routing behave safely', () => {
   assert.equal(
     isValidDiscordWebhookUrl('https://discord.com/api/webhooks/1234567890/abcDef_123'),
     true,
@@ -1571,89 +1588,25 @@ test('Discord webhook validation, mention neutralization, endpoint routing, and 
   assert.equal(payload.content.includes('@here'), false)
 
   assert.equal(resolveSubmissionsRequestUrl('localhost'), '/api/submissions')
-  assert.equal(
-    resolveSubmissionsRequestUrl(
-      'localhost',
-      undefined,
-      'https://preview-worker.example.workers.dev/',
-    ),
-    '/api/submissions',
-  )
+  assert.equal(resolveSubmissionsRequestUrl('localhost', '', true), '/api/submissions')
+  assert.equal(resolveSubmissionsRequestUrl('localhost', '', false), null)
+  assert.equal(resolveSubmissionsRequestUrl('slowfr.github.io', undefined, false), null)
+  assert.equal(resolveSubmissionsRequestUrl('custom.example.com', undefined, false), null)
   assert.equal(
     resolveSubmissionsRequestUrl(
       'slowfr.github.io',
-      undefined,
-      'https://preview-worker.example.workers.dev/',
+      'https://submissions-worker.example.workers.dev/',
+      false,
     ),
-    'https://preview-worker.example.workers.dev/submissions',
+    'https://submissions-worker.example.workers.dev/',
   )
-  assert.equal(resolveSubmissionsRequestUrl('localhost', '', ''), '/api/submissions')
   assert.equal(resolveSubmissionsRequestUrl('slowfr.github.io'), null)
-
-  assert.equal(isAutoPinFlagEnabled(undefined), true)
-  assert.equal(isAutoPinFlagEnabled(null), true)
-  assert.equal(isAutoPinFlagEnabled(''), true)
-  assert.equal(isAutoPinFlagEnabled('   '), true)
-  assert.equal(isAutoPinFlagEnabled('false'), false)
-  assert.equal(isAutoPinFlagEnabled('0'), false)
-  assert.equal(isAutoPinFlagEnabled('OFF'), false)
 
   assert.equal(isSubmissionsRouteUnavailableStatus(404), true)
   assert.equal(isSubmissionsRouteUnavailableStatus(405), true)
   assert.equal(isSubmissionsRouteUnavailableStatus(400), false)
   assert.equal(isSubmissionsRouteUnavailableStatus(200), false)
   assert.equal(isSubmissionsRouteUnavailableStatus(502), false)
-
-  const featured: PinnedSubmissionItem[] = [
-    {
-      id: 'f1',
-      kind: 'note',
-      message: 'starter note',
-      songTitle: null,
-      artist: null,
-      link: null,
-      featured: true,
-      createdAtMs: 0,
-    },
-  ]
-  const live: PinnedSubmissionItem[] = [
-    {
-      id: 'l1',
-      kind: 'note',
-      message: 'starter note',
-      songTitle: null,
-      artist: null,
-      link: null,
-      featured: false,
-      createdAtMs: 100,
-    },
-    {
-      id: 'l2',
-      kind: 'song',
-      message: 'night drive',
-      songTitle: 'Track X',
-      artist: 'Artist Y',
-      link: null,
-      featured: false,
-      createdAtMs: 200,
-    },
-  ]
-  const merged = mergePinnedSubmissions(live, featured, 4)
-  assert.equal(merged.length, 2)
-  assert.equal(merged[0]?.id, 'l1')
-  assert.equal(merged[1]?.id, 'l2')
-
-  const parsedDoc = parseFirestorePinnedDoc('doc1', {
-    kind: 'note',
-    message: 'valid pinned',
-    pinned: true,
-    createdAt: 1700000000000,
-  })
-  assert.equal(parsedDoc?.message, 'valid pinned')
-  assert.equal(
-    parseFirestorePinnedDoc('doc2', { kind: 'note', message: 'unpinned', pinned: false }),
-    null,
-  )
 })
 
 test('favoriteAudio and client route helpers handle sample WAV synthesis, URL safety, and static GH pages fallback', () => {
@@ -1983,195 +1936,61 @@ test('mobile hero description morph allocates 1:1 glyphs with zero dropped chara
   assert.equal(pool.formedCount, 0)
 })
 
-test('pressureText splits words cleanly, morphs variable weight/width under cursor, and pushes neighbors outward cleanly', () => {
-  const words = splitQuoteWords('  stay   curious  ')
-  assert.deepEqual(words, [
-    { word: 'stay', chars: ['s', 't', 'a', 'y'], trailingSpace: true },
-    { word: 'curious', chars: ['c', 'u', 'r', 'i', 'o', 'u', 's'], trailingSpace: false },
-  ])
-
-  assert.equal(
-    formatQuoteVariationSettings(200, 76, 40),
-    '"wght" 200.0, "wdth" 76.0, "opsz" 40.0',
-  )
-
-  const pointerX = 200
-  const pointerY = 48
-  const chars = [
-    { cx: pointerX - 54, cy: pointerY, width: 18 },
-    { cx: pointerX - 36, cy: pointerY, width: 18 },
-    { cx: pointerX - 18, cy: pointerY, width: 18 },
-    { cx: pointerX, cy: pointerY, width: 18 },
-    { cx: pointerX + 18, cy: pointerY, width: 18 },
-    { cx: pointerX + 36, cy: pointerY, width: 18 },
-    { cx: pointerX + 54, cy: pointerY, width: 18 },
-    // Far away on another line
-    { cx: pointerX, cy: pointerY + 120, width: 18 },
-  ]
-
-  // Zero hoverBlend returns exact thin-weight rest variation settings and zero shift
-  const restFrame = computePressureFrame(chars, pointerX, pointerY, 0)
-  assert.equal(restFrame.length, chars.length)
-  assert.equal(restFrame[3]?.tx, 0)
-  assert.equal(restFrame[3]?.wght, PRESSURE_TEXT_CONFIG.restWeight)
-  assert.equal(restFrame[3]?.wdth, PRESSURE_TEXT_CONFIG.restWidth)
-  assert.equal(restFrame[3]?.intensity, 0)
-
-  // Active hover: center character morphs to bold + widest axis with zero horizontal push
-  const active = computePressureFrame(chars, pointerX, pointerY, 1)
-  const center = active[3]!
-  assert.equal(center.tx, 0)
-  assert.equal(center.wght, PRESSURE_TEXT_CONFIG.activeWeight)
-  assert.equal(center.wdth, PRESSURE_TEXT_CONFIG.activeWidth)
-  assert.equal(center.intensity, 1)
-
-  // Symmetric outward push on left vs right neighbors and monotonic expansion clearance
-  const leftNear = active[2]!
-  const rightNear = active[4]!
-  const leftMid = active[1]!
-  const rightMid = active[5]!
-  assert.ok(leftNear.tx < -3, `Expected left neighbor pushed outward, got ${leftNear.tx}`)
-  assert.ok(rightNear.tx > 3, `Expected right neighbor pushed outward, got ${rightNear.tx}`)
-  assert.ok(Math.abs(leftNear.tx + rightNear.tx) < 1e-6)
-  assert.ok(Math.abs(leftMid.tx + rightMid.tx) < 1e-6)
-  assert.ok(rightMid.tx > rightNear.tx, 'Outer neighbor clears cumulative widened glyph growth')
-  assert.ok(rightNear.wght > PRESSURE_TEXT_CONFIG.restWeight && rightNear.wght < PRESSURE_TEXT_CONFIG.activeWeight)
-  assert.ok(rightNear.wdth > PRESSURE_TEXT_CONFIG.restWidth && rightNear.wdth < PRESSURE_TEXT_CONFIG.activeWidth)
-
-  // Adjacent widened letters maintain safe visual gap >= restWidth + extra expansion clearance
-  const centerHalfGain =
-    0.5 * (18 * PRESSURE_TEXT_CONFIG.widthExpandRatio + PRESSURE_TEXT_CONFIG.minStrokeGainPx) * center.intensity
-  const rightNearHalfGain =
-    0.5 * (18 * PRESSURE_TEXT_CONFIG.widthExpandRatio + PRESSURE_TEXT_CONFIG.minStrokeGainPx) * rightNear.intensity
-  const centerToRightGap = chars[4]!.cx + rightNear.tx - chars[3]!.cx
-  assert.ok(centerToRightGap >= 18 + centerHalfGain + rightNearHalfGain)
-
-  // Outer-band characters (0.70..0.90 * radius) never compress into each other before the bell boundary
-  const outerBandChars = Array.from({ length: 8 }, (_, idx) => ({
-    cx: pointerX + idx * 18,
-    cy: pointerY,
-    width: 18,
-  }))
-  const outerBandFrame = computePressureFrame(outerBandChars, pointerX, pointerY, 1)
-  for (let k = 1; k < outerBandChars.length; k += 1) {
-    const prev = outerBandFrame[k - 1]!
-    const curr = outerBandFrame[k]!
-    const prevHalfGain =
-      0.5 * (18 * PRESSURE_TEXT_CONFIG.widthExpandRatio + PRESSURE_TEXT_CONFIG.minStrokeGainPx) * prev.intensity
-    const currHalfGain =
-      0.5 * (18 * PRESSURE_TEXT_CONFIG.widthExpandRatio + PRESSURE_TEXT_CONFIG.minStrokeGainPx) * curr.intensity
-    const spacing = outerBandChars[k]!.cx + curr.tx - (outerBandChars[k - 1]!.cx + prev.tx)
-    assert.ok(
-      spacing >= 18 + prevHalfGain + currHalfGain - 0.05,
-      `Expected non-compressed outer-band spacing at k=${k}, got ${spacing.toFixed(2)}`,
-    )
-  }
-
-  // Distant second-line character remains unaffected
-  const farLine = active[7]!
-  assert.equal(farLine.tx, 0)
-  assert.equal(farLine.wght, PRESSURE_TEXT_CONFIG.restWeight)
-  assert.equal(farLine.wdth, PRESSURE_TEXT_CONFIG.restWidth)
-
-  // Per-character spring/lerp damping interpolates smoothly across frames instead of snapping in 1 tick
-  const springs = createCharSpringStates(chars.length)
-  const firstStepSettled = stepPressureSprings(springs, active, 1 / 60)
-  assert.equal(firstStepSettled, false)
-  assert.ok(
-    springs[4]!.tx > 0 && springs[4]!.tx < rightNear.tx * 0.5,
-    `Expected smooth spring ramp on first frame, got ${springs[4]!.tx}`,
-  )
-  assert.ok(
-    springs[3]!.wght > PRESSURE_TEXT_CONFIG.restWeight &&
-      springs[3]!.wght < PRESSURE_TEXT_CONFIG.activeWeight * 0.7,
-    `Expected smooth lerp on wght on first frame, got ${springs[3]!.wght}`,
-  )
-
-  let settledOnTarget = false
-  for (let frame = 0; frame < 90; frame += 1) {
-    if (stepPressureSprings(springs, active, 1 / 60)) {
-      settledOnTarget = true
-      break
-    }
-  }
-  assert.equal(settledOnTarget, true)
-  assert.ok(Math.abs(springs[4]!.tx - rightNear.tx) < 0.05)
-  assert.ok(Math.abs(springs[3]!.wght - PRESSURE_TEXT_CONFIG.activeWeight) < 1)
-
-  // Releasing back to rest smoothly decays without snapping
-  const restTargets = computePressureFrame(chars, pointerX, pointerY, 0)
-  const releaseFirstSettled = stepPressureSprings(springs, restTargets, 1 / 60)
-  assert.equal(releaseFirstSettled, false)
-  assert.ok(springs[4]!.tx > 0.5 && springs[4]!.tx < rightNear.tx)
-
-  let settledOnRest = false
-  for (let frame = 0; frame < 90; frame += 1) {
-    if (stepPressureSprings(springs, restTargets, 1 / 60)) {
-      settledOnRest = true
-      break
-    }
-  }
-  assert.equal(settledOnRest, true)
-  assert.equal(springs[4]!.tx, 0)
-  assert.equal(springs[3]!.wght, PRESSURE_TEXT_CONFIG.restWeight)
-
-  // Zero-allocation computePressureTargetsInto produces exact parity with computePressureFrame
-  const outTargets = createPressureTargetArray(chars.length)
-  const scratch = createPressureScratch(chars.length)
-  computePressureTargetsInto(chars, pointerX, pointerY, 1, outTargets, scratch)
-  assert.deepEqual(outTargets, active)
-
-  // Dual-layer GPU visuals map rest (0) -> early (0.25) -> mid (0.5) -> peak (1) cleanly without inner-stroke ghosting
-  const restVis = computePressureLayerVisuals(0)
-  assert.equal(restVis.baseOpacity, 1)
-  assert.equal(restVis.accentOpacity, 0)
-  assert.equal(restVis.baseScaleX, 1)
-
-  const earlyVis = computePressureLayerVisuals(0.25)
-  assert.ok(earlyVis.baseOpacity > 0.4 && earlyVis.baseOpacity < 0.55)
-  assert.ok(earlyVis.accentOpacity > 0.4 && earlyVis.accentOpacity < 0.55)
-  assert.ok(earlyVis.baseScaleX > 1 && earlyVis.accentScaleX < 1)
-
-  const midVis = computePressureLayerVisuals(0.5)
-  assert.equal(midVis.baseOpacity, 0)
-  assert.ok(midVis.accentOpacity > 0.65 && midVis.accentOpacity < 0.85)
-
-  const peakVis = computePressureLayerVisuals(1)
-  assert.equal(peakVis.baseOpacity, 0)
-  assert.equal(peakVis.accentOpacity, 1)
-  assert.equal(peakVis.accentScaleX, 1)
-
-  // Quotes collection and inverse length-to-display scaling
+test('QUOTES collection retains expected quote entries and attributions', () => {
   assert.equal(QUOTES.length, 4)
   assert.deepEqual(
-    QUOTES.map((q) => [q.text, q.attribution]),
+    QUOTES.map((q) => [q.id, q.text, q.attribution]),
     [
-      ['All is number.', 'Pythagorean philosophy'],
-      ['I think, therefore I am.', 'René Descartes'],
-      ["The more I learn, the more I realize how much I don't know.", 'commonly attributed to Einstein'],
-      ['You cannot step into the same river twice.', 'Heraclitus'],
+      ['q-01', 'All is number.', 'Pythagorean philosophy'],
+      ['q-02', 'I think, therefore I am.', 'René Descartes'],
+      ['q-03', "The more I learn, the more I realize how much I don't know.", 'commonly attributed to Einstein'],
+      ['q-04', 'You cannot step into the same river twice.', 'Heraclitus'],
     ],
   )
-
-  const t14 = computeQuoteDisplayTypography(QUOTES[0]!.text)
-  const t24 = computeQuoteDisplayTypography(QUOTES[1]!.text)
-  const t42 = computeQuoteDisplayTypography(QUOTES[3]!.text)
-  const t59 = computeQuoteDisplayTypography(QUOTES[2]!.text)
-  assert.ok(t14.maxRem > t24.maxRem && t24.maxRem > t42.maxRem && t42.maxRem > t59.maxRem)
-  assert.ok(t14.minRem > t24.minRem && t24.minRem > t42.minRem && t42.minRem > t59.minRem)
-  assert.ok(t14.lineHeight < t59.lineHeight)
-  assert.ok(t14.maxRem >= 7.5 && t59.maxRem >= 3.8)
-  assert.ok(t14.minRem >= 3.4 && t59.minRem >= 1.9)
-
-  // Oversized display quotes scale spatial pressure radius/push cleanly without clamping early at 160px
-  const largeCfg = scalePressureConfigForFontSize(160)
-  const midLargeCfg = scalePressureConfigForFontSize(96)
-  assert.ok(largeCfg.radiusPx > midLargeCfg.radiusPx)
-  assert.ok(largeCfg.extraPushXPx > PRESSURE_TEXT_CONFIG.extraPushXPx * 3.5)
-  assert.equal(largeCfg.restWeight, PRESSURE_TEXT_CONFIG.restWeight)
-  assert.equal(largeCfg.activeWeight, PRESSURE_TEXT_CONFIG.activeWeight)
-  assert.equal(largeCfg.springStiffness, PRESSURE_TEXT_CONFIG.springStiffness)
 })
+
+test('motionMath clamps/damps scroll velocity and maps safe skew and tracking offsets', () => {
+  assert.equal(clampScrollVelocity(999), SCROLL_VELOCITY_CONFIG.maxAbs)
+  assert.equal(clampScrollVelocity(-999), -SCROLL_VELOCITY_CONFIG.maxAbs)
+  assert.equal(clampScrollVelocity(Number.NaN), 0)
+
+  const damped = dampScrollVelocity(0, 20, 1 / 60)
+  assert.ok(damped > 0 && damped < 20)
+  const settled = dampScrollVelocity(0.0005, 0, 0.05)
+  assert.equal(settled, 0)
+
+  assert.equal(
+    computeVelocitySkewDeg(SCROLL_VELOCITY_CONFIG.maxAbs * 2),
+    SCROLL_VELOCITY_CONFIG.maxSkewDeg,
+  )
+  assert.equal(
+    computeVelocitySkewDeg(-SCROLL_VELOCITY_CONFIG.maxAbs * 2),
+    -SCROLL_VELOCITY_CONFIG.maxSkewDeg,
+  )
+  assert.ok(computeVelocityTrackingEm(-14) > 0)
+  assert.equal(computeVelocityScaleX(0), 1)
+  assert.equal(
+    computeVelocityScaleX(SCROLL_VELOCITY_CONFIG.maxAbs * 2, SCENE_VELOCITY_CONFIG.giantMaxScaleX),
+    1 + SCENE_VELOCITY_CONFIG.giantMaxScaleX,
+  )
+  assert.equal(SPLIT_MASK_DESCENDER_PADDING.bottom, '0.25em')
+  assert.equal(SPLIT_MASK_DESCENDER_PADDING.marginBottom, '-0.25em')
+  assert.ok(MASKED_CHAR_TRAVEL.sceneGiantEnterYPercent >= 135)
+  assert.ok(MASKED_CHAR_TRAVEL.sceneGiantExitYPercent <= -135)
+  assert.ok(SCENE_VELOCITY_CONFIG.giantMaxSkewDeg <= 6 && SCENE_VELOCITY_CONFIG.headingMaxSkewDeg <= 6)
+  assert.ok(MARQUEE_MOTION.baseSpeedPx > 0 && MARQUEE_MOTION.velocityBoostPx >= 0)
+  assert.ok(MOTION_DURATION.reveal > 0 && MOTION_EASE.overshoot.length > 0)
+})
+
+test('detectSoftwareWebGLRendererString identifies software WebGL fallbacks accurately', () => {
+  assert.equal(detectSoftwareWebGLRendererString('Google SwiftShader'), true)
+  assert.equal(detectSoftwareWebGLRendererString('ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))'), true)
+  assert.equal(detectSoftwareWebGLRendererString('llvmpipe (LLVM 15.0.7, 256 bits)'), true)
+  assert.equal(detectSoftwareWebGLRendererString('Microsoft Basic Render Driver'), true)
+  assert.equal(detectSoftwareWebGLRendererString('ANGLE (Apple, Apple M3 Max, OpenGL 4.1)'), false)
+  assert.equal(detectSoftwareWebGLRendererString('NVIDIA GeForce RTX 4080/PCIe/SSE2'), false)
+})
+
 
 
 

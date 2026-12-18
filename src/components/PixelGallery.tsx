@@ -4,7 +4,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { pixelPhotos, type PixelPhoto } from 'virtual:pixel-gallery'
 import { Flip, gsap, ScrollTrigger } from '../lib/gsap'
 import { lockLenisScroll, unlockLenisScroll } from '../lib/lenis'
+import {
+  MOTION_DURATION,
+  MOTION_EASE,
+  MOTION_STAGGER,
+  PHOTO_GALLERY_MOTION,
+  useReducedMotion,
+} from '../lib/motion'
 import { formatPhotoCounter, stepGalleryIndex } from '../utils/galleryCarousel'
+import { KineticSectionHeading } from './KineticSectionHeading'
 import { PhotoCarousel } from './PhotoCarousel'
 
 type GalleryView = 'carousel' | 'grid'
@@ -20,11 +28,7 @@ export function PixelGallery() {
       ? window.matchMedia('(min-width: 768px)').matches
       : true,
   )
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false,
-  )
+  const reducedMotion = useReducedMotion()
 
   const galleryRef = useRef<HTMLElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -37,19 +41,11 @@ export function PixelGallery() {
   const refreshRafRef = useRef<number | null>(null)
 
   useEffect(() => {
-    const motionMql = window.matchMedia('(prefers-reduced-motion: reduce)')
     const mdMql = window.matchMedia('(min-width: 768px)')
-
-    const onMotionChange = () => setReducedMotion(motionMql.matches)
     const onMdChange = () => setIsDesktopMd(mdMql.matches)
-
-    onMotionChange()
     onMdChange()
-
-    motionMql.addEventListener('change', onMotionChange)
     mdMql.addEventListener('change', onMdChange)
     return () => {
-      motionMql.removeEventListener('change', onMotionChange)
       mdMql.removeEventListener('change', onMdChange)
     }
   }, [])
@@ -233,16 +229,108 @@ export function PixelGallery() {
     { scope: galleryRef, dependencies: [openIndex, reducedMotion] },
   )
 
+  useGSAP(
+    () => {
+      if (view !== 'grid' || reducedMotion) return
+
+      const figures = gsap.utils.toArray<HTMLElement>('[data-gallery-figure]')
+      if (figures.length === 0) return
+
+      figures.forEach((figure, idx) => {
+        const frame = figure.querySelector<HTMLElement>('[data-gallery-frame]')
+        const media = figure.querySelector<HTMLElement>('[data-gallery-media]')
+        const colIdx = Number(figure.dataset.col ?? '0')
+        const delay = isDesktopMd
+          ? colIdx * MOTION_STAGGER.cards
+          : Math.min(idx * 0.04, 0.16)
+
+        if (frame) {
+          gsap.fromTo(
+            frame,
+            {
+              y: PHOTO_GALLERY_MOTION.revealOffsetY,
+              opacity: 0.35,
+            },
+            {
+              y: 0,
+              opacity: 1,
+              duration: MOTION_DURATION.reveal,
+              delay,
+              ease: MOTION_EASE.out,
+              clearProps: 'transform,opacity',
+              scrollTrigger: {
+                trigger: figure,
+                start: 'top 92%',
+                once: true,
+              },
+            },
+          )
+        }
+
+        if (media) {
+          gsap.fromTo(
+            media,
+            { scale: PHOTO_GALLERY_MOTION.innerScaleStart },
+            {
+              scale: 1,
+              duration: MOTION_DURATION.scene,
+              delay,
+              ease: MOTION_EASE.out,
+              clearProps: 'transform',
+              scrollTrigger: {
+                trigger: figure,
+                start: 'top 92%',
+                once: true,
+              },
+            },
+          )
+        }
+
+        const driftPercent = isDesktopMd
+          ? colIdx === 0
+            ? PHOTO_GALLERY_MOTION.parallaxEvenPercent
+            : PHOTO_GALLERY_MOTION.parallaxOddPercent
+          : PHOTO_GALLERY_MOTION.parallaxEvenPercent
+
+        gsap.fromTo(
+          figure,
+          { yPercent: driftPercent },
+          {
+            yPercent: -driftPercent,
+            ease: MOTION_EASE.scrub,
+            scrollTrigger: {
+              trigger: figure,
+              start: 'top bottom',
+              end: 'bottom top',
+              scrub: 0.65,
+            },
+          },
+        )
+      })
+
+      ScrollTrigger.refresh()
+    },
+    { scope: galleryRef, dependencies: [view, isDesktopMd, reducedMotion], revertOnUpdate: true },
+  )
+
   const openPhoto: PixelPhoto | null =
     openIndex !== null ? (pixelPhotos[openIndex] ?? null) : null
 
   const renderGridFigure = (photo: PixelPhoto, index: number) => {
     const hasMeta = Boolean(photo.specs || photo.date)
     const isBroken = Boolean(brokenGridIds[photo.id])
+    const altText =
+      [photo.camera, photo.specs].filter(Boolean).join(' · ') || `Photo ${index + 1}`
     return (
-      <figure key={photo.id} className="w-full">
+      <figure
+        key={photo.id}
+        data-gallery-figure=""
+        data-col={index % 2 === 0 ? '0' : '1'}
+        className="w-full"
+      >
         <button
           type="button"
+          data-gallery-frame=""
           onClick={(e) => {
             const img = e.currentTarget.querySelector('img')
             handleOpenPhoto(index, img)
@@ -252,27 +340,48 @@ export function PixelGallery() {
         >
           {isBroken ? (
             <div className="flex aspect-[4/3] w-full select-none flex-col items-center justify-center gap-1 px-4 text-center">
-              <p className="font-display text-sm text-ink">{photo.camera}</p>
+              {photo.camera && (
+                <p className="font-display text-sm text-ink">{photo.camera}</p>
+              )}
               <p className="font-sans text-xs text-muted">{photo.filename}</p>
             </div>
           ) : (
-            <img
-              src={photo.src}
-              alt={photo.specs ? `${photo.camera} · ${photo.specs}` : photo.camera}
-              data-flip-id={photo.id}
-              draggable={false}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onLoad={scheduleScrollTriggerRefresh}
-              onError={() =>
-                setBrokenGridIds((prev) => ({ ...prev, [photo.id]: true }))
-              }
-              className={`h-auto w-full select-none [-webkit-user-drag:none] ${
-                reducedMotion
-                  ? ''
-                  : 'transition-transform duration-500 ease-out group-hover:scale-[1.015]'
-              }`}
-            />
+            <div data-gallery-media="" className="w-full">
+              <picture className="contents">
+              <source
+                type="image/avif"
+                srcSet={`${photo.grid.avif} 800w, ${photo.full.avif} 2000w`}
+                sizes="(min-width: 768px) 520px, 92vw"
+              />
+              <source
+                type="image/webp"
+                srcSet={`${photo.grid.webp} 800w, ${photo.full.webp} 2000w`}
+                sizes="(min-width: 768px) 520px, 92vw"
+              />
+              <img
+                src={photo.grid.jpeg}
+                srcSet={`${photo.grid.jpeg} 800w, ${photo.full.jpeg} 2000w`}
+                sizes="(min-width: 768px) 520px, 92vw"
+                width={photo.grid.width}
+                height={photo.grid.height}
+                alt={altText}
+                data-flip-id={photo.id}
+                draggable={false}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onLoad={scheduleScrollTriggerRefresh}
+                onError={() =>
+                  setBrokenGridIds((prev) => ({ ...prev, [photo.id]: true }))
+                }
+                className={`h-auto w-full select-none [-webkit-user-drag:none] ${
+                  reducedMotion
+                    ? ''
+                    : 'transition-transform duration-500 ease-out group-hover:scale-[1.015]'
+                }`}
+              />
+            </picture>
+            </div>
           )}
         </button>
 
@@ -315,9 +424,7 @@ export function PixelGallery() {
     >
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-end justify-between gap-6 border-b border-ink/10 px-6 pb-8 md:px-12">
         <div>
-          <h2 className="font-display text-[clamp(2.5rem,6vw,4.5rem)] leading-[0.88] tracking-tight text-ink">
-            photos
-          </h2>
+          <KineticSectionHeading text="photos" />
           <p className="mt-3 font-sans text-sm text-muted sm:text-[1rem]">
             Shot on a Pixel 7 Pro.
           </p>
@@ -409,19 +516,35 @@ export function PixelGallery() {
           }`}
         >
           <div className="flex min-h-0 flex-1 items-center justify-center p-4 sm:p-8">
-            <img
-              ref={overlayImgRef}
-              src={openPhoto.src}
-              alt={
-                openPhoto.specs
-                  ? `${openPhoto.camera} · ${openPhoto.specs}`
-                  : openPhoto.camera
-              }
-              data-flip-id={openPhoto.id}
-              draggable={false}
-              referrerPolicy="no-referrer"
-              className="max-h-full max-w-full select-none [-webkit-user-drag:none] object-contain"
-            />
+            <picture className="contents">
+              <source
+                type="image/avif"
+                srcSet={`${openPhoto.grid.avif} 800w, ${openPhoto.full.avif} 2000w`}
+                sizes="92vw"
+              />
+              <source
+                type="image/webp"
+                srcSet={`${openPhoto.grid.webp} 800w, ${openPhoto.full.webp} 2000w`}
+                sizes="92vw"
+              />
+              <img
+                ref={overlayImgRef}
+                src={openPhoto.full.jpeg}
+                srcSet={`${openPhoto.grid.jpeg} 800w, ${openPhoto.full.jpeg} 2000w`}
+                sizes="92vw"
+                width={openPhoto.full.width}
+                height={openPhoto.full.height}
+                alt={
+                  [openPhoto.camera, openPhoto.specs].filter(Boolean).join(' · ') ||
+                  `Photo ${(openIndex ?? 0) + 1}`
+                }
+                data-flip-id={openPhoto.id}
+                draggable={false}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="max-h-full max-w-full select-none [-webkit-user-drag:none] object-contain"
+              />
+            </picture>
           </div>
 
           <div

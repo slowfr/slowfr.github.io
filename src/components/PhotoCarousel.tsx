@@ -1,6 +1,13 @@
+import { useGSAP } from '@gsap/react'
 import { ChevronLeft, ChevronRight, Expand } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { PixelPhoto } from 'virtual:pixel-gallery'
+import { gsap } from '../lib/gsap'
+import {
+  MOTION_DURATION,
+  MOTION_EASE,
+  PHOTO_GALLERY_MOTION,
+} from '../lib/motion'
 import {
   computeSwipeNavigationDelta,
   formatPhotoCounter,
@@ -27,6 +34,9 @@ export function PhotoCarousel({
   onImageLoad,
 }: PhotoCarouselProps) {
   const [brokenIds, setBrokenIds] = useState<Record<string, true>>({})
+  const rootRef = useRef<HTMLDivElement>(null)
+  const stageFrameRef = useRef<HTMLDivElement>(null)
+  const stageMediaRef = useRef<HTMLDivElement>(null)
   const stageImgRef = useRef<HTMLImageElement>(null)
   const thumbRefs = useRef<(HTMLButtonElement | null)[]>([])
   const dragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null)
@@ -39,6 +49,53 @@ export function PhotoCarousel({
   const { prev: prevIndex, next: nextIndex } = resolveCarouselAdjacentIndices(
     safeIndex,
     total,
+  )
+
+  useGSAP(
+    () => {
+      if (reducedMotion || !stageFrameRef.current) return
+      gsap.fromTo(
+        stageFrameRef.current,
+        {
+          opacity: 0.3,
+          y: PHOTO_GALLERY_MOTION.revealOffsetY,
+        },
+        {
+          opacity: 1,
+          y: 0,
+          duration: MOTION_DURATION.reveal,
+          ease: MOTION_EASE.out,
+          clearProps: 'transform,opacity',
+          scrollTrigger: {
+            trigger: stageFrameRef.current,
+            start: 'top 90%',
+            once: true,
+          },
+        },
+      )
+    },
+    { scope: rootRef, dependencies: [reducedMotion], revertOnUpdate: true },
+  )
+
+  useGSAP(
+    () => {
+      if (reducedMotion || !hasInteractedRef.current || !stageMediaRef.current) return
+      gsap.fromTo(
+        stageMediaRef.current,
+        {
+          opacity: 0.7,
+          scale: 1.03,
+        },
+        {
+          opacity: 1,
+          scale: 1,
+          duration: MOTION_DURATION.fast,
+          ease: MOTION_EASE.out,
+          clearProps: 'transform,opacity',
+        },
+      )
+    },
+    { scope: rootRef, dependencies: [safeIndex, reducedMotion], revertOnUpdate: true },
   )
 
   useEffect(() => {
@@ -106,24 +163,31 @@ export function PhotoCarousel({
     onOpenPhoto(safeIndex, stageImgRef.current)
   }
 
-  const activeAlt = activePhoto.specs
-    ? `${activePhoto.camera} · ${activePhoto.specs}`
-    : activePhoto.camera
+  const activeAlt =
+    [activePhoto.camera, activePhoto.specs].filter(Boolean).join(' · ') ||
+    `Photo ${safeIndex + 1}`
   const isBroken = Boolean(brokenIds[activePhoto.id])
   const preloadCandidates = [photos[prevIndex], photos[nextIndex]].filter(
     (item): item is PixelPhoto =>
       Boolean(item && item.id !== activePhoto.id),
   )
+  const metaParts = [activePhoto.camera, activePhoto.specs, activePhoto.date].filter(
+    (part): part is string => Boolean(part),
+  )
 
   return (
     <div
+      ref={rootRef}
       role="region"
       aria-roledescription="carousel"
       aria-label="Pixel 7 Pro photo carousel"
       onKeyDown={handleStageKeyDown}
       className="mx-auto mt-10 w-full max-w-6xl px-6 md:px-12"
     >
-      <div className="relative select-none overflow-hidden rounded-[3px] border border-ink/10 bg-obsidian/80">
+      <div
+        ref={stageFrameRef}
+        className="relative select-none overflow-hidden rounded-[3px] border border-ink/10 bg-obsidian/80"
+      >
         <div className="relative flex h-[54vh] min-h-[320px] max-h-[640px] w-full items-center justify-center sm:h-[62vh]">
           <button
             type="button"
@@ -141,33 +205,57 @@ export function PhotoCarousel({
           >
             {isBroken ? (
               <div className="flex h-full w-full select-none flex-col items-center justify-center gap-2 rounded-[3px] border border-line/70 bg-base/60 px-6 text-center">
-                <p className="font-display text-sm text-ink">{activePhoto.camera}</p>
+                {activePhoto.camera && (
+                  <p className="font-display text-sm text-ink">{activePhoto.camera}</p>
+                )}
                 <p className="font-sans text-xs text-muted">{activePhoto.filename}</p>
               </div>
             ) : (
-              <img
-                key={activePhoto.id}
-                ref={stageImgRef}
-                src={activePhoto.src}
-                alt={activeAlt}
-                data-flip-id={activePhoto.id}
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onLoad={onImageLoad}
-                onError={() =>
-                  setBrokenIds((prev) => ({ ...prev, [activePhoto.id]: true }))
-                }
-                className={`max-h-full max-w-full select-none [-webkit-user-drag:none] object-contain ${
-                  reducedMotion
-                    ? ''
-                    : 'transition-transform duration-300 ease-out group-hover:scale-[1.01]'
-                }`}
-              />
+              <div
+                ref={stageMediaRef}
+                className="flex h-full w-full items-center justify-center"
+              >
+                <picture className="contents">
+                  <source
+                    type="image/avif"
+                    srcSet={`${activePhoto.grid.avif} 800w, ${activePhoto.full.avif} 2000w`}
+                    sizes="(min-width: 1024px) 1050px, 94vw"
+                  />
+                  <source
+                    type="image/webp"
+                    srcSet={`${activePhoto.grid.webp} 800w, ${activePhoto.full.webp} 2000w`}
+                    sizes="(min-width: 1024px) 1050px, 94vw"
+                  />
+                  <img
+                    key={activePhoto.id}
+                    ref={stageImgRef}
+                    src={activePhoto.grid.jpeg}
+                    srcSet={`${activePhoto.grid.jpeg} 800w, ${activePhoto.full.jpeg} 2000w`}
+                    sizes="(min-width: 1024px) 1050px, 94vw"
+                    width={activePhoto.grid.width}
+                    height={activePhoto.grid.height}
+                    alt={activeAlt}
+                    data-flip-id={activePhoto.id}
+                    draggable={false}
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onLoad={onImageLoad}
+                    onError={() =>
+                      setBrokenIds((prev) => ({ ...prev, [activePhoto.id]: true }))
+                    }
+                    className={`max-h-full max-w-full select-none [-webkit-user-drag:none] object-contain ${
+                      reducedMotion
+                        ? ''
+                        : 'transition-transform duration-300 ease-out group-hover:scale-[1.01]'
+                    }`}
+                  />
+                </picture>
+              </div>
             )}
 
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-ink/15 bg-base/80 text-muted opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 sm:right-4 sm:top-4"
+              className="pointer-events-none absolute right-3 top-3 inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-ink/15 bg-base/90 text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 sm:right-4 sm:top-4"
             >
               <Expand className="h-4 w-4" />
             </span>
@@ -180,7 +268,7 @@ export function PhotoCarousel({
                 data-testid="carousel-prev"
                 onClick={() => stepBy(-1)}
                 aria-label="Previous photo"
-                className="absolute left-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/75 text-ink backdrop-blur-sm transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:left-4"
+                className="absolute left-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/90 text-ink transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:left-4"
               >
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -190,7 +278,7 @@ export function PhotoCarousel({
                 data-testid="carousel-next"
                 onClick={() => stepBy(1)}
                 aria-label="Next photo"
-                className="absolute right-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/75 text-ink backdrop-blur-sm transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:right-4"
+                className="absolute right-3 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[3px] border border-ink/15 bg-base/90 text-ink transition-colors duration-150 hover:border-accent/65 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:right-4"
               >
                 <ChevronRight className="h-5 w-5" />
               </button>
@@ -208,22 +296,17 @@ export function PhotoCarousel({
           >
             {formatPhotoCounter(safeIndex, total)}
           </span>
-          <span aria-hidden="true" className="text-accent">
-            /
-          </span>
-          <span className="font-sans">{activePhoto.camera}</span>
-          {activePhoto.specs && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-sans tabular-nums">{activePhoto.specs}</span>
-            </>
+          {metaParts.length > 0 && (
+            <span aria-hidden="true" className="text-accent">
+              /
+            </span>
           )}
-          {activePhoto.date && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-sans">{activePhoto.date}</span>
-            </>
-          )}
+          {metaParts.map((part, idx) => (
+            <span key={`${idx}-${part}`} className="inline-flex items-center gap-3">
+              {idx > 0 && <span aria-hidden="true">·</span>}
+              <span className="font-sans tabular-nums">{part}</span>
+            </span>
+          ))}
         </div>
 
         {total > 1 && (
@@ -257,17 +340,25 @@ export function PhotoCarousel({
                       {String(index + 1).padStart(2, '0')}
                     </span>
                   ) : (
-                    <img
-                      src={photo.src}
-                      alt=""
-                      aria-hidden="true"
-                      draggable={false}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setBrokenIds((prev) => ({ ...prev, [photo.id]: true }))
-                      }
-                      className="h-full w-full select-none [-webkit-user-drag:none] object-cover"
-                    />
+                    <picture className="contents">
+                      <source type="image/avif" srcSet={photo.grid.avif} />
+                      <source type="image/webp" srcSet={photo.grid.webp} />
+                      <img
+                        src={photo.grid.jpeg}
+                        width={photo.grid.width}
+                        height={photo.grid.height}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setBrokenIds((prev) => ({ ...prev, [photo.id]: true }))
+                        }
+                        className="h-full w-full select-none [-webkit-user-drag:none] object-cover"
+                      />
+                    </picture>
                   )}
                 </button>
               )
@@ -276,18 +367,23 @@ export function PhotoCarousel({
         )}
       </div>
 
-      {/* Discreet offscreen preload of immediate neighbors for instant prev/next transitions */}
-      <div className="hidden" aria-hidden="true">
-        {preloadCandidates.map((neighbor) => (
-          <img
-            key={`preload-${neighbor.id}`}
-            src={neighbor.src}
-            alt=""
-            decoding="async"
-            referrerPolicy="no-referrer"
-          />
-        ))}
-      </div>
+      {/* Discreet offscreen preload of immediate neighbors once user interacts */}
+      {hasInteractedRef.current && (
+        <div className="hidden" aria-hidden="true">
+          {preloadCandidates.map((neighbor) => (
+            <picture key={`preload-${neighbor.id}`} className="contents">
+              <source type="image/avif" srcSet={neighbor.grid.avif} />
+              <source type="image/webp" srcSet={neighbor.grid.webp} />
+              <img
+                src={neighbor.grid.jpeg}
+                alt=""
+                decoding="async"
+                referrerPolicy="no-referrer"
+              />
+            </picture>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

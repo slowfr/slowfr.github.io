@@ -7,7 +7,6 @@ export const SUBMISSION_LIMITS = {
   artistMaxLength: 100,
   songNoteMaxLength: 200,
   linkMaxLength: 240,
-  pinnedListLimit: 12,
 } as const
 
 export interface SubmissionDraft {
@@ -277,10 +276,21 @@ export function normalizeConfiguredEndpointUrl(
   }
 }
 
+export function isLocalDevHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase()
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '[::1]' ||
+    normalized === '0.0.0.0' ||
+    normalized.endsWith('.localhost')
+  )
+}
+
 export function resolveSubmissionsRequestUrl(
   hostname: string,
   configuredSubmissionsEndpoint?: string | null,
-  configuredWorkerOriginEndpoint?: string | null,
+  isDev?: boolean,
 ): string | null {
   const direct = normalizeConfiguredEndpointUrl(configuredSubmissionsEndpoint)
   if (direct) return direct
@@ -288,105 +298,10 @@ export function resolveSubmissionsRequestUrl(
   const normalizedHost = hostname.trim().toLowerCase()
   if (!normalizedHost) return null
 
-  if (!normalizedHost.endsWith('.github.io')) {
-    return '/api/submissions'
-  }
-
-  const sharedWorker = normalizeConfiguredEndpointUrl(configuredWorkerOriginEndpoint)
-  if (sharedWorker) {
-    try {
-      const workerUrl = new URL(sharedWorker)
-      workerUrl.pathname = '/submissions'
-      return workerUrl.toString()
-    } catch {
-      return null
-    }
-  }
-
-  return null
-}
-
-export function isAutoPinFlagEnabled(raw: string | boolean | null | undefined): boolean {
-  if (typeof raw === 'boolean') return raw
-  if (typeof raw !== 'string') return true
-  const normalized = raw.trim().toLowerCase()
-  if (!normalized) return true
-  return normalized !== 'false' && normalized !== '0' && normalized !== 'off'
+  const devMode = typeof isDev === 'boolean' ? isDev : isLocalDevHostname(normalizedHost)
+  return devMode ? '/api/submissions' : null
 }
 
 export function isSubmissionsRouteUnavailableStatus(status: number): boolean {
   return status === 404 || status === 405
-}
-
-export function mergePinnedSubmissions(
-  livePinned: readonly PinnedSubmissionItem[],
-  featuredSeeds: readonly PinnedSubmissionItem[],
-  maxItems = SUBMISSION_LIMITS.pinnedListLimit,
-): PinnedSubmissionItem[] {
-  const seen = new Set<string>()
-  const merged: PinnedSubmissionItem[] = []
-
-  const pushUnique = (item: PinnedSubmissionItem) => {
-    const dedupeKey =
-      item.kind === 'song'
-        ? `song:${(item.songTitle ?? '').toLowerCase()}:${(item.artist ?? '').toLowerCase()}`
-        : `note:${item.message.toLowerCase()}`
-    if (seen.has(dedupeKey)) return
-    seen.add(dedupeKey)
-    merged.push(item)
-  }
-
-  for (const item of livePinned) {
-    if (merged.length >= maxItems) break
-    pushUnique(item)
-  }
-
-  for (const item of featuredSeeds) {
-    if (merged.length >= maxItems) break
-    pushUnique(item)
-  }
-
-  return merged
-}
-
-export function parseFirestorePinnedDoc(
-  id: string,
-  raw: Record<string, unknown> | undefined,
-): PinnedSubmissionItem | null {
-  if (!raw || raw.pinned !== true) return null
-  const kind = raw.kind === 'song' ? 'song' : raw.kind === 'note' ? 'note' : null
-  if (!kind) return null
-
-  const validation = validateSubmissionDraft({
-    kind,
-    message: typeof raw.message === 'string' ? raw.message : '',
-    songTitle: typeof raw.songTitle === 'string' ? raw.songTitle : null,
-    artist: typeof raw.artist === 'string' ? raw.artist : null,
-    link: typeof raw.link === 'string' ? raw.link : null,
-  })
-  if (!validation.valid || !validation.data) return null
-
-  const createdRaw = raw.createdAt
-  let createdAtMs = 0
-  if (typeof createdRaw === 'number' && Number.isFinite(createdRaw)) {
-    createdAtMs = createdRaw
-  } else if (typeof createdRaw === 'object' && createdRaw !== null) {
-    const tsLike = createdRaw as { toMillis?: () => number; seconds?: number }
-    if (typeof tsLike.toMillis === 'function') {
-      createdAtMs = tsLike.toMillis()
-    } else if (typeof tsLike.seconds === 'number') {
-      createdAtMs = tsLike.seconds * 1000
-    }
-  }
-
-  return {
-    id,
-    kind: validation.data.kind,
-    message: validation.data.message,
-    songTitle: validation.data.songTitle,
-    artist: validation.data.artist,
-    link: validation.data.link,
-    featured: false,
-    createdAtMs,
-  }
 }

@@ -640,6 +640,10 @@ export function LanyardPresence({
     let rafId = 0
 
     const tick = () => {
+      if (document.hidden) {
+        rafId = 0
+        return
+      }
       const analyser = analyserRef.current
       const freqData = freqDataRef.current
 
@@ -665,11 +669,32 @@ export function LanyardPresence({
       paintBars(decayed, settled)
       if (!settled) {
         rafId = window.requestAnimationFrame(tick)
+      } else {
+        rafId = 0
       }
     }
 
-    rafId = window.requestAnimationFrame(tick)
+    const startLoop = () => {
+      if (!document.hidden && rafId === 0) {
+        rafId = window.requestAnimationFrame(tick)
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      } else {
+        startLoop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    startLoop()
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       if (rafId !== 0) {
         window.cancelAnimationFrame(rafId)
       }
@@ -710,6 +735,9 @@ export function LanyardPresence({
                 <img
                   src={presence.user.avatarUrl}
                   alt={presence.user.displayName}
+                  width={36}
+                  height={36}
+                  decoding="async"
                   onError={() =>
                     setBrokenImages((prev) =>
                       presence.user.avatarUrl
@@ -730,6 +758,9 @@ export function LanyardPresence({
                     src={presence.user.decorationUrl}
                     alt=""
                     aria-hidden="true"
+                    width={44}
+                    height={44}
+                    decoding="async"
                     onError={() =>
                       setBrokenImages((prev) =>
                         presence.user.decorationUrl
@@ -814,6 +845,9 @@ export function LanyardPresence({
                     <img
                       src={spotify.albumArtUrl}
                       alt={spotify.album || spotify.song}
+                      width={32}
+                      height={32}
+                      decoding="async"
                       onError={() =>
                         setBrokenImages((prev) =>
                           spotify.albumArtUrl
@@ -963,7 +997,7 @@ export function LanyardPresence({
               <svg
                 viewBox="0 0 24 24"
                 aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0 text-muted/65"
+                className="h-3.5 w-3.5 shrink-0 text-muted/85"
               >
                 <path d={siSpotify.path} fill="currentColor" />
               </svg>
@@ -974,7 +1008,7 @@ export function LanyardPresence({
                 <svg
                   viewBox="0 0 24 24"
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 text-muted/70"
+                  className="h-3.5 w-3.5 shrink-0 text-muted/85"
                 >
                   <path d={siSpotify.path} fill="currentColor" />
                 </svg>
@@ -983,7 +1017,7 @@ export function LanyardPresence({
                 </p>
               </div>
               {primaryPlatform && (
-                <span className="shrink-0 font-sans text-[11px] text-muted/75 sm:hidden">
+                <span className="shrink-0 font-sans text-[11px] text-muted/85 sm:hidden">
                   {primaryPlatform}
                 </span>
               )}

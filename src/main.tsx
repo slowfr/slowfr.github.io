@@ -1,5 +1,5 @@
 import '@fontsource-variable/bricolage-grotesque/standard.css'
-import '@fontsource-variable/doto'
+import '@fontsource-variable/doto/full.css'
 import '@fontsource/sedgwick-ave-display'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'

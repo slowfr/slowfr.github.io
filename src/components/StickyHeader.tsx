@@ -33,6 +33,7 @@ interface MagneticHeaderLinkProps {
   ariaLive?: 'polite' | 'off' | 'assertive'
   ariaLabel?: string
   ariaCurrent?: 'location' | undefined
+  tabIndex?: number
 }
 
 function MagneticHeaderLink({
@@ -46,6 +47,7 @@ function MagneticHeaderLink({
   ariaLive,
   ariaLabel,
   ariaCurrent,
+  tabIndex,
 }: MagneticHeaderLinkProps) {
   const wrapperRef = useRef<HTMLSpanElement>(null)
   const linkRef = useRef<HTMLAnchorElement>(null)
@@ -116,7 +118,7 @@ function MagneticHeaderLink({
       onPointerMove={magneticActive ? handlePointerMove : undefined}
       onPointerLeave={magneticActive ? resetPosition : undefined}
       onPointerCancel={magneticActive ? resetPosition : undefined}
-      className="relative -mx-1.5 -my-1.5 inline-flex shrink-0 items-center px-1.5 py-1.5 sm:-mx-2 sm:px-2"
+      className="relative -mx-1 -my-1.5 inline-flex shrink-0 items-center px-1 py-1.5 sm:-mx-2 sm:px-2"
     >
       <a
         ref={linkRef}
@@ -125,6 +127,7 @@ function MagneticHeaderLink({
         aria-live={ariaLive}
         aria-label={ariaLabel}
         aria-current={ariaCurrent}
+        tabIndex={tabIndex}
         onClick={onClick}
         className={`inline-block shrink-0 whitespace-nowrap ${
           magneticActive ? 'will-change-transform' : ''
@@ -160,35 +163,38 @@ export function StickyHeader({
 
   useEffect(() => {
     let rafId = 0
+    let metricsDirty = true
+    let wordmarkBottomDoc: number | null = null
+    let songsTop: number | null = null
+    let photosTop: number | null = null
+    let quotesTop: number | null = null
+    let notesTop: number | null = null
+    let scenesStart: number | null = null
+    let scenesEnd: number | null = null
+    let stackedSceneTops: { id: SceneId; top: number }[] = []
 
     const readSectionTop = (id: string): number | null => {
       const el = document.getElementById(id)
       return el ? el.getBoundingClientRect().top + window.scrollY : null
     }
 
-    const updateFromScrollPosition = () => {
-      const lenis = getLenis()
-      const scrollY = lenis ? lenis.scroll : window.scrollY
-      const viewportHeight = window.innerHeight
-
+    const measureMetrics = () => {
+      metricsDirty = false
+      const scrollY = window.scrollY
       const wordmarkEl = document.querySelector<HTMLElement>('[data-hero-wordmark]')
-      const pastHeroWordmark = wordmarkEl
-        ? wordmarkEl.getBoundingClientRect().bottom < 64
-        : scrollY > 220
-      setScrolledPastHero((prev) =>
-        prev === pastHeroWordmark ? prev : pastHeroWordmark,
-      )
-
-      const songsTop = readSectionTop('songs')
-      const photosTop = readSectionTop('photos')
-      const quotesTop = readSectionTop('quotes')
-      const notesTop = readSectionTop('notes')
+      wordmarkBottomDoc = wordmarkEl
+        ? wordmarkEl.getBoundingClientRect().bottom + scrollY
+        : null
+      songsTop = readSectionTop('songs')
+      photosTop = readSectionTop('photos')
+      quotesTop = readSectionTop('quotes')
+      notesTop = readSectionTop('notes')
 
       const st = ScrollTrigger.getById('scroll-scenes')
-      let scenesStart: number | null = st ? st.start : null
-      let scenesEnd: number | null = st ? st.end : null
+      scenesStart = st ? st.start : null
+      scenesEnd = st ? st.end : null
 
-      let stackedSceneTops: { id: SceneId; top: number }[] = []
+      stackedSceneTops = []
       if (reducedMotion) {
         const stackedEls = Array.from(
           document.querySelectorAll<HTMLElement>('[data-reduced-scene]'),
@@ -199,18 +205,35 @@ export function StickyHeader({
             if (!id || !SCENE_IDS.includes(id)) return null
             return {
               id,
-              top: el.getBoundingClientRect().top + window.scrollY,
+              top: el.getBoundingClientRect().top + scrollY,
             }
           })
           .filter((item): item is { id: SceneId; top: number } => item !== null)
       } else if (scenesStart === null || scenesEnd === null) {
         const scenesEl = document.querySelector<HTMLElement>('[data-testid="scroll-scenes"]')
         if (scenesEl) {
-          const top = scenesEl.getBoundingClientRect().top + window.scrollY
+          const top = scenesEl.getBoundingClientRect().top + scrollY
           scenesStart = top
           scenesEnd = top + scenesEl.offsetHeight
         }
       }
+    }
+
+    const updateFromScrollPosition = () => {
+      if (metricsDirty) {
+        measureMetrics()
+      }
+      const lenis = getLenis()
+      const scrollY = lenis ? lenis.scroll : window.scrollY
+      const viewportHeight = window.innerHeight
+
+      const pastHeroWordmark =
+        wordmarkBottomDoc !== null
+          ? wordmarkBottomDoc - scrollY < 64
+          : scrollY > 220
+      setScrolledPastHero((prev) =>
+        prev === pastHeroWordmark ? prev : pastHeroWordmark,
+      )
 
       const nextLabel = resolveStickyHeaderLabel({
         scrollY,
@@ -236,16 +259,28 @@ export function StickyHeader({
       })
     }
 
+    const invalidateAndSchedule = () => {
+      metricsDirty = true
+      scheduleUpdate()
+    }
+
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(invalidateAndSchedule)
+        : null
+    ro?.observe(document.body)
+
     updateFromScrollPosition()
-    ScrollTrigger.addEventListener('refresh', scheduleUpdate)
+    ScrollTrigger.addEventListener('refresh', invalidateAndSchedule)
     window.addEventListener('scroll', scheduleUpdate, { passive: true })
-    window.addEventListener('resize', scheduleUpdate)
+    window.addEventListener('resize', invalidateAndSchedule)
 
     return () => {
       if (rafId !== 0) window.cancelAnimationFrame(rafId)
-      ScrollTrigger.removeEventListener('refresh', scheduleUpdate)
+      ro?.disconnect()
+      ScrollTrigger.removeEventListener('refresh', invalidateAndSchedule)
       window.removeEventListener('scroll', scheduleUpdate)
-      window.removeEventListener('resize', scheduleUpdate)
+      window.removeEventListener('resize', invalidateAndSchedule)
     }
   }, [reducedMotion])
 
@@ -342,11 +377,11 @@ export function StickyHeader({
       data-cursor-enabled={cursorEnabled ? 'true' : 'false'}
       className={`fixed inset-x-0 top-0 z-30 h-12 transition-colors duration-200 md:h-14 ${
         scrolledPastHero
-          ? 'border-b border-ink/10 bg-base/80 backdrop-blur-md'
+          ? 'border-b border-ink/10 bg-base/95'
           : 'border-b border-transparent bg-transparent'
       }`}
     >
-      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-4 px-5 md:px-12">
+      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-2 px-3.5 sm:gap-4 sm:px-5 md:px-12">
         <div
           aria-hidden={!scrolledPastHero}
           className={`transition-opacity duration-200 ${
@@ -360,17 +395,18 @@ export function StickyHeader({
             onClick={handleScrollTop}
             reducedMotion={reducedMotion}
             cursorEnabled={cursorEnabled}
+            tabIndex={scrolledPastHero ? 0 : -1}
             ariaLabel="Back to top"
-            className="font-display text-xs tracking-tight text-ink transition-colors duration-150 hover:text-accent sm:text-sm"
+            className="font-display text-[11px] tracking-[0.015em] text-ink transition-colors duration-150 hover:text-accent sm:text-sm"
           >
             vix2powered
           </MagneticHeaderLink>
         </div>
 
-        <div className="flex items-center gap-3 sm:gap-5">
+        <div className="flex items-center gap-2.5 sm:gap-5">
           <nav
             aria-label="Section navigation"
-            className="flex items-center gap-3 sm:gap-5"
+            className="flex items-center gap-2.5 sm:gap-5"
           >
             {ANCHOR_SECTION_IDS.map((sectionId) => {
               const isCurrent = label === sectionId
@@ -384,7 +420,7 @@ export function StickyHeader({
                   testId={`sticky-header-${sectionId}`}
                   ariaCurrent={isCurrent ? 'location' : undefined}
                   ariaLabel={`Jump to ${sectionId} section`}
-                  className={`border-b py-1 font-display text-xs tracking-tight transition-colors duration-150 sm:text-sm ${
+                  className={`border-b py-1 font-display text-[11px] tracking-[0.015em] transition-colors duration-150 sm:text-sm ${
                     isCurrent
                       ? 'border-accent text-ink'
                       : 'border-transparent text-muted hover:text-ink'
@@ -408,7 +444,7 @@ export function StickyHeader({
                 testId="sticky-header-label"
                 ariaLive="polite"
                 ariaLabel={`Current section: ${label}`}
-                className={`font-display text-sm tracking-tight transition-colors duration-150 ${
+                className={`font-display text-sm tracking-[0.015em] transition-colors duration-150 ${
                   isSceneLabel ? 'text-accent hover:text-ink' : 'text-muted hover:text-ink'
                 }`}
               >

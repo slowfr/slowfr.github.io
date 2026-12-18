@@ -68,6 +68,8 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
     const startTime = performance.now()
     let lastTime = startTime
     let rafId = 0
+    let isInView = true
+    let isTabVisible = !document.hidden
 
     const applyFrame = (entranceTime: number) => {
       const frame = computeDockLayoutFrame({
@@ -124,6 +126,10 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
       clickBumps.every((b) => b < 0.002)
 
     const tick = (now: number) => {
+      if (!isInView || !isTabVisible) {
+        rafId = 0
+        return
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000))
       lastTime = now
       const entranceTime = (now - startTime) / 1000
@@ -152,7 +158,7 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
     }
 
     const ensureRunning = () => {
-      if (rafId !== 0) return
+      if (!isInView || !isTabVisible || rafId !== 0) return
       lastTime = performance.now()
       rafId = window.requestAnimationFrame(tick)
     }
@@ -240,8 +246,39 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
       clearProximity()
     }
 
+    const io = new IntersectionObserver(
+      (entries) => {
+        const nextInView = entries[0]?.isIntersecting ?? false
+        if (nextInView === isInView) return
+        isInView = nextInView
+        if (!isInView) {
+          if (rafId !== 0) {
+            window.cancelAnimationFrame(rafId)
+            rafId = 0
+          }
+        } else if (!isSettled((performance.now() - startTime) / 1000)) {
+          ensureRunning()
+        }
+      },
+      { threshold: 0.01 },
+    )
+    io.observe(stage)
+
+    const onVisibilityChange = () => {
+      isTabVisible = !document.hidden
+      if (!isTabVisible) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId)
+          rafId = 0
+        }
+      } else if (isInView && !isSettled((performance.now() - startTime) / 1000)) {
+        ensureRunning()
+      }
+    }
+
     applyFrame(0)
     ensureRunning()
+    document.addEventListener('visibilitychange', onVisibilityChange)
 
     if (cursorEnabled) {
       window.addEventListener('pointermove', onPointerMove, { passive: true })
@@ -252,6 +289,8 @@ export function SocialGlassDock({ align = 'center' }: SocialGlassDockProps) {
 
     return () => {
       if (rafId !== 0) window.cancelAnimationFrame(rafId)
+      io.disconnect()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       triggerBumpRef.current = null
       refreshFrameRef.current = null
       if (cursorEnabled) {

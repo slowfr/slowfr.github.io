@@ -11,10 +11,21 @@ interface ImportMeta {
 }
 
 declare module 'virtual:pixel-gallery' {
+  export interface PhotoFormatSources {
+    avif: string
+    webp: string
+    jpeg: string
+    width: number
+    height: number
+  }
+
   export interface PixelPhoto {
     id: string
     filename: string
     src: string
+    fullSrc: string
+    grid: PhotoFormatSources
+    full: PhotoFormatSources
     camera: string
     specs: string
     date: string | null
